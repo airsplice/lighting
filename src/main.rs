@@ -1,0 +1,59 @@
+use gpui::{App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use airsplice_lighting::output::Output;
+use airsplice_lighting::ui::console::{self, Console, NewShow, OpenDemo, OpenSettings, OpenShow, Quit, SaveShow, SaveShowAs};
+use airsplice_lighting::ui::icons::Assets;
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // The show being worked on is kept here between launches.
+    let store = dirs::config_dir().map(|d| d.join("airsplice-lighting").join("working.json"));
+
+    Application::new().with_assets(Assets).run(move |cx: &mut App| {
+        console::bind_keys(cx);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus(vec![
+            Menu {
+                name: "airsplice-lighting".into(),
+                items: vec![MenuItem::action("Settings…", OpenSettings), MenuItem::separator(), MenuItem::action("Quit", Quit)],
+            },
+            Menu {
+                name: "File".into(),
+                items: vec![
+                    MenuItem::action("New Show", NewShow),
+                    MenuItem::action("Open Show…", OpenShow),
+                    MenuItem::action("Open the Demo Show", OpenDemo),
+                    MenuItem::separator(),
+                    MenuItem::action("Save", SaveShow),
+                    MenuItem::action("Save As…", SaveShowAs),
+                ],
+            },
+        ]);
+
+        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("airsplice-lighting".into()),
+                    // macOS draws the traffic lights over our own title bar,
+                    // like Zed. Elsewhere the system title bar is kept.
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: Some(point(px(12.), px(11.))),
+                }),
+                window_min_size: Some(size(px(960.), px(560.))),
+                app_id: Some("airsplice-lighting".into()),
+                focus: true,
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| Console::new(store, Output::start(), window, cx)),
+        )
+        .expect("failed to open the main window");
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}

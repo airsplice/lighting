@@ -1,0 +1,219 @@
+# airsplice-lighting
+
+A cue-based lighting console with a Zed-style UI, built on GPUI like
+[airsplice-player](../airsplice-player). It works the way Eos and grandMA
+do (channels, a tracking cue list, GO and BACK) and is meant to be easy to
+start with. It sends DMX over Art-Net or sACN, plus OSC and MIDI Show Control
+from cues.
+
+```sh
+cargo run --release
+```
+
+On an empty show the console offers **Open the demo show**: a small rig
+(six dimmers, four RGBW washes, two moving heads) with three cues.
+
+## How it works
+
+**Patch.** Each fixture gets a channel number, the number you work with, and
+a universe and address where it listens. In the Patch tab, pick a type, how
+many, the first channel and the first address, then **Add**. Fixtures are
+numbered and addressed one after another. Names, universes and addresses can
+be typed over, and overlapping addresses are flagged.
+
+| Type | DMX channels |
+|------|--------------|
+| Dimmer | Intensity |
+| RGB LED | Red, Green, Blue (intensity scales them) |
+| RGB LED with dimmer | Intensity, Red, Green, Blue |
+| RGBW LED | Red, Green, Blue, White (intensity scales them) |
+| Moving head | Pan, Pan fine, Tilt, Tilt fine, Intensity, Red, Green, Blue |
+| AirSplice Player | Clip, Control, Intensity, Volume |
+
+Universes count from 1, as on desks: universe 1 is Art-Net 0 and sACN 1.
+
+**Live.** Every channel is a tile showing its intensity. Click to select,
+shift-click to add to the selection, then use the programmer on the right.
+Every value can be clicked and typed: a percentage (`75`, `33.5`, `full`),
+or a level 0 to 255 for a clip or control channel. Tab moves to the next
+value. With channels selected, typing a number sets their intensity, as on
+a desk's keypad (`5` `0` Enter is 50%).
+
+- **Intensity:** a slider, Out, 50 and Full.
+- **Color:** Swatches; HSV, a saturation and brightness square with a hue
+  strip, plus typed hue, saturation, brightness and hex; or RGB, a slider
+  per emitter. An RGBW fixture makes the part of a color the three share
+  with its white emitter.
+- **Position:** a pad for pan and tilt. Drag the handle to move it from
+  where it is (hold Shift for fine moves), or click elsewhere on the pad to
+  jump there. Up is more tilt. Center points the head straight.
+- **Named ranges:** a channel whose fixture names its ranges, such as the
+  AirSplice Player's Control, has a button for each (Loop, Pause, Stop, and
+  so on), which sets the middle of the range.
+
+Values are colored as on Eos:
+
+| Color | Meaning |
+|-------|---------|
+| Red | Set by hand (in the programmer) |
+| Blue | Raised by the active cue |
+| Green | Lowered by the active cue |
+| Purple | Carried on from an earlier cue |
+
+**Cues.** **Record** stores what you set by hand as a new cue after the
+cue open in the cue editor on the left, or else after the active cue, or at
+the end. **Update** adds it to an existing cue: the one open on the left, or
+else the active cue. The button names the cue it will update. Neither
+changes the stage: stored into the active cue (or a new cue straight after
+it), what you set becomes the cue's and the programmer clears; stored
+anywhere else, it stays on stage until you Clear.
+
+**Blind.** To change a cue without playing it, open it and click **Edit
+blind** (Cmd-B). The channels show that cue's look, colored by where each
+value comes from in it, and whatever you set goes straight into the cue,
+cue only, so later cues keep their looks. The stage is not touched, unless
+the cue is the one on stage. Opening another cue edits that one blind.
+**Done** goes back to the stage.
+The cue list tracks: a cue holds only what it changes, and everything else
+carries on from the cues before it. Recording, updating and deleting never
+change later cues. Where a later cue relied on a value carrying through, it
+is given that value itself (Eos calls this "cue only"), so editing one look
+cannot spoil the rest of the show.
+
+Click a cue to edit its number, label, fade time, follow, OSC and MSC.
+Double-click a cue, or use **Go to**, to play it.
+
+Record numbers a cue between its neighbours (2.5 between 2 and 3), as point
+cues are on desks: the cues already in the script keep their numbers.
+**Renumber**, over the cue list, makes them 1, 2, 3 and on after asking.
+
+| Field | Does |
+|-------|------|
+| Fade | Seconds to fade into the cue |
+| Follow | Seconds after the cue starts that the next one goes by itself |
+| OSC | Messages sent when the cue goes, such as `/airsplice/clip/2`; several separated by `;` |
+| MSC | A MIDI Show Control command sent when the cue goes, such as `GO 2` |
+
+OSC arguments: whole numbers are sent as ints, other numbers as floats, the
+rest as strings (in double quotes when they contain spaces). MSC commands:
+GO, STOP, RESUME, LOAD and GO_OFF take an optional cue number and cue list;
+ALL_OFF and RESET take none; FIRE takes a macro number.
+
+**Playback.** GO fades from whatever is on stage (even mid-fade) to the next
+cue. BACK returns to the cue before in one second, sending no triggers.
+Release fades the cue list out. The master scales every intensity, and
+Blackout takes them to zero. Position and color hold. Clip and Control snap
+to their new values at the start of a fade, as desks do with a media
+server's channels.
+
+## Keys
+
+| Key | Does |
+|-----|------|
+| Space | GO |
+| Shift-Space | BACK |
+| F / O | Selected channels to full / out |
+| Escape | Deselect (or close the settings) |
+| Cmd-A | Select every channel |
+| Cmd-R | Record |
+| Cmd-U | Update |
+| Cmd-Backspace | Clear what you set by hand |
+| 0 to 9 | Type the selected channels' intensity |
+| Tab / Shift-Tab | The next / previous value while typing one |
+| Cmd-Shift-R | Renumber the cues |
+| Cmd-B | Edit the open cue blind, or stop |
+| Cmd-1 / Cmd-2 | Live / Patch |
+| Cmd-, | Output settings |
+| Cmd-N, Cmd-O, Cmd-S, Cmd-Shift-S | New, open, save, save as |
+
+Single keys do nothing while typing in a field, so Space types a space there.
+
+## Output
+
+Set in Settings (Cmd-,):
+
+- **DMX:** Art-Net or sACN, 40 times a second. Leave **Send to** empty to
+  broadcast Art-Net on every network this computer is on, or to send sACN to
+  each universe's multicast group. Type an IP address (optionally with a
+  port) to send to one node.
+- **OSC:** the host and port each cue's messages go to (default
+  127.0.0.1:8000).
+- **MIDI Show Control:** the device ID (127, the default, reaches every
+  device) and command format (All types by default, which every receiver
+  answers). On macOS the console is a MIDI input named "airsplice-lighting"
+  that other apps on the computer can listen to.
+
+## With airsplice-player
+
+The defaults reach a player on the same computer:
+
+- **OSC:** in the player, Settings > Remote > Listen for OSC (port 8000).
+  The demo show's cues play clips 1 and 2, then stop.
+- **MSC:** in the player, Listen for MIDI Show Control. Give a cue `GO 2`.
+- **DMX:** in the player, Listen for DMX (Art-Net, universe 0, address 1)
+  with Control, Intensity and Volume on. In the console, patch an
+  AirSplice Player fixture at universe 1, address 1. Its Clip and Control
+  then come from cues. The demo rig starts at address 101, clear of it.
+
+## Shows
+
+The show being worked on is kept between launches, in the configuration
+folder (`~/Library/Application Support/airsplice-lighting` on macOS).
+**Save**, by the show's name in the title bar (Cmd-S, or File > Save),
+writes an `.airsplice` file, the YAML format airsplice-player saves its
+playlists in, with the show under `lighting`. One file can hold a playlist
+and a lighting show: saving either keeps the other, and keys a later
+version adds are kept too. The `lighting` section has its own `version`,
+as the player's does; a show from a newer version is refused rather than
+misread. A dot after the show's name means changes not
+yet saved. New and Open ask before replacing a show with unsaved changes.
+Shows saved as `.airlight` by the first version still open; Save then
+writes them as `.airsplice`.
+
+```yaml
+version: 1
+lighting:
+  version: 1               # the lighting section's version
+  output:
+    protocol: artnet       # or sacn
+    osc_host: 127.0.0.1
+    osc_port: 8000
+    msc_device: 127
+    msc_format: all        # lighting, video or all
+  patch:
+  - channel: 21
+    name: Spot 1
+    kind: moving_head      # dimmer, rgb, rgb_dimmer, rgbw, moving_head, player
+    universe: 1
+    address: 141
+  cues:
+  - number: 2.5
+    label: Night
+    fade: 5                # seconds
+    follow: 2              # seconds after it starts, optional
+    moves:                 # only what the cue changes, 0 to 1
+      21: {intensity: 0.8, pan: 0.35, tilt: 0.6}
+    osc: /airsplice/clip/2
+    msc: GO 2
+```
+
+Building needs airsplice-player checked out beside this repository: the
+file format's crate lives there (`../airsplice-player/crates/file`).
+
+## Layout
+
+| Path | What |
+|------|------|
+| `src/show.rs` | The show: fixture library, patch, cues, output settings, the demo |
+| `src/engine.rs` | Playback: tracking, fades, GO, BACK, follows, recording, DMX levels |
+| `src/output/` | The DMX thread, Art-Net, sACN, OSC and MSC packets, MIDI out |
+| `src/ui/` | The console window, in airsplice-player's theme and icons |
+
+## Known limitations
+
+- One cue list, with one fade time per cue (no split up and down times).
+- No undo.
+- MIDI out is macOS only for now.
+- The fixture library is fixed; there is no fixture editor yet.
+- Typed fields add and delete at the end only (no cursor movement).
+- Channels are selected with the mouse; there is no command line yet.

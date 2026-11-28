@@ -1,0 +1,40 @@
+[package]
+name = "airsplice-lighting"
+version = "0.1.0"
+edition = "2024"
+description = "A cue-based lighting console with a Zed-style UI: DMX over Art-Net and sACN, OSC and MIDI Show Control"
+license = "Apache-2.0"
+
+[dependencies]
+# UI: Zed's own GPU-accelerated UI framework, as in airsplice-player.
+gpui = "0.2.2"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+dirs = "7.0.0"
+# Lists the network interfaces, so Art-Net is broadcast on each one.
+if-addrs = "0.15.0"
+# Shows are saved in .airsplice files, the documents AirSplice tools share,
+# under a `lighting` section. The crate lives in airsplice-player, checked
+# out beside this repository.
+airsplice-file = { path = "../airsplice-player/crates/file" }
+serde_norway = "0.9.42"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+# MIDI Show Control out through a virtual CoreMIDI source (0.8: 0.9 needs
+# a newer core-foundation than GPUI's).
+coremidi = "0.8"
+
+[dev-dependencies]
+gpui = { version = "0.2.2", features = ["test-support"] }
+usvg = "0.45"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
