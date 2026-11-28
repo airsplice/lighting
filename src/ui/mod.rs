@@ -3,6 +3,6 @@
 pub mod color;
 pub mod console;
 pub mod icons;
-mod render;
 pub mod theme;
+mod view;
 pub mod widgets;

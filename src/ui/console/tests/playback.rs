@@ -1,0 +1,156 @@
+//! GO, BACK, follows, the master, and recording and updating cues.
+
+use super::*;
+
+#[gpui::test]
+fn go_and_back_run_the_cues_from_the_keyboard_and_the_go_button(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    cx.simulate_keystrokes("space");
+    assert_eq!(view.read_with(cx, |c, _| c.engine.active()), Some(CueNumber::whole(1)));
+    // Cue 1 fades front 1 (address 101) to 70% over 3 s.
+    set_time(&view, cx, 1.5);
+    view.update(cx, |c, _| c.push_frame());
+    assert_eq!(dmx(&view, cx, 101), 89, "35%, halfway through the fade");
+    set_time(&view, cx, 10.0);
+    view.update(cx, |c, _| c.push_frame());
+    assert_eq!(dmx(&view, cx, 101), 179);
+    assert_eq!(dmx(&view, cx, 1), 0, "nothing at airsplice-player's default address");
+    // Its OSC had nowhere to go (no socket in tests): the status bar says so.
+    let notice = view.read_with(cx, |c, _| c.notice.clone()).unwrap();
+    assert!(notice.1 && notice.0.contains("Cue 1") && notice.0.contains("no network socket"), "{notice:?}");
+
+    click(cx, "go", Modifiers::none());
+    assert_eq!(view.read_with(cx, |c, _| c.engine.active()), Some(CueNumber::whole(2)), "the GO button");
+    cx.simulate_keystrokes("shift-space");
+    assert_eq!(view.read_with(cx, |c, _| c.engine.active()), Some(CueNumber::whole(1)), "BACK");
+    // Double-clicking a cue goes to it.
+    cx.run_until_parked();
+    click(cx, "cue 3", Modifiers::none());
+    assert_eq!(view.read_with(cx, |c, _| c.cue_selected), Some(CueNumber::whole(3)), "one click selects");
+    view.update(cx, |c, cx| c.go_to(CueNumber::whole(3), cx));
+    assert_eq!(view.read_with(cx, |c, _| c.engine.active()), Some(CueNumber::whole(3)));
+    cx.simulate_keystrokes("space");
+    assert_eq!(view.read_with(cx, |c, _| c.notice.clone().map(|n| n.0)), Some("End of the cue list".into()));
+}
+
+#[gpui::test]
+fn a_follow_fires_the_next_cue_and_its_triggers(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    view.update(cx, |c, cx| {
+        let mut show = Show::demo();
+        show.cues[0].follow = Some(1.0);
+        show.cues[1].osc.clear();
+        show.cues[1].msc = "GO 2".into();
+        c.load_show(show);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("space");
+    set_time(&view, cx, 1.0);
+    view.update(cx, |c, cx| c.tick(cx));
+    assert_eq!(view.read_with(cx, |c, _| c.engine.active()), Some(CueNumber::whole(2)));
+    let notice = view.read_with(cx, |c, _| c.notice.clone()).unwrap();
+    assert!(notice.0.starts_with("Cue 2:"), "MSC was attempted: {notice:?}");
+}
+
+#[gpui::test]
+fn master_and_blackout_scale_intensity_only(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    view.update(cx, |c, cx| {
+        c.selected = [1, 21].into();
+        c.set_param(Param::Intensity, 1.0, cx);
+        c.set_param(Param::Pan, 1.0, cx);
+        c.set_master(0.5, cx);
+    });
+    // Spot 1 is at 141: pan, pan fine, tilt, tilt fine, intensity.
+    assert_eq!((dmx(&view, cx, 101), dmx(&view, cx, 141), dmx(&view, cx, 145)), (128, 255, 128));
+    click(cx, "blackout", Modifiers::none());
+    assert_eq!((dmx(&view, cx, 101), dmx(&view, cx, 141), dmx(&view, cx, 145)), (0, 255, 0));
+}
+
+#[gpui::test]
+fn set_levels_by_hand_and_record_them_as_a_cue(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    cx.simulate_keystrokes("space space space");
+    set_time(&view, cx, 30.0);
+    // Select a wash by clicking its tile, add a second with shift.
+    click(cx, "tile 11", Modifiers::none());
+    click(cx, "tile 12", Modifiers::shift());
+    assert_eq!(view.read_with(cx, |c, _| c.selected.iter().copied().collect::<Vec<_>>()), [11, 12]);
+    cx.simulate_keystrokes("f");
+    click(cx, "swatch Blue", Modifiers::none());
+    let manual = view.read_with(cx, |c, _| c.engine.programmer.len());
+    assert_eq!(manual, 2 * 5, "intensity and four colors on two washes");
+    // Wash 1 is RGBW at address 121; full blue.
+    assert_eq!((dmx(&view, cx, 121), dmx(&view, cx, 123), dmx(&view, cx, 124)), (0, 255, 0));
+    cx.simulate_keystrokes("secondary-r");
+    view.read_with(cx, |c, _| {
+        assert_eq!(c.engine.active(), Some(CueNumber::whole(4)), "after cue 3, the active one");
+        assert!(c.engine.programmer.is_empty());
+        assert_eq!(c.show.cues.last().unwrap().moves[&11][&Param::Blue], 1.0);
+        assert_eq!(c.cue_selected, Some(CueNumber::whole(4)), "the new cue is ready to name");
+    });
+    assert_eq!(dmx(&view, cx, 123), 255, "the stage did not change");
+    // Escape deselects; Full then does nothing.
+    cx.simulate_keystrokes("escape f");
+    assert!(view.read_with(cx, |c, _| c.selected.is_empty() && c.engine.programmer.is_empty()));
+    // Update adds to the active cue.
+    click(cx, "tile 1", Modifiers::none());
+    cx.simulate_keystrokes("o secondary-u");
+    assert_eq!(view.read_with(cx, |c, _| c.show.cues.last().unwrap().moves[&1][&Param::Intensity]), 0.0);
+}
+
+#[gpui::test]
+fn record_goes_after_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    // Nothing played: cue 2 open, Record makes 2.5, not a cue at the top.
+    click(cx, "cue 2", Modifiers::none());
+    click(cx, "tile 1", Modifiers::none());
+    cx.simulate_keystrokes("4 0 enter secondary-r");
+    view.read_with(cx, |c, _| {
+        assert_eq!(c.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>(), ["1", "2", "2.5", "3"]);
+        assert_eq!(c.show.cues[2].moves[&1][&Param::Intensity], 0.4);
+        assert_eq!(c.cue_selected.map(|n| n.to_string()), Some("2.5".into()), "the new cue is open");
+        assert_eq!(c.engine.active(), None, "nothing went on stage");
+    });
+    assert_eq!(dmx(&view, cx, 101), 102, "what was set is still on stage");
+    // With the active cue open, the new cue takes over the stage.
+    cx.simulate_keystrokes("secondary-backspace space");
+    click(cx, "cue 1", Modifiers::none());
+    click(cx, "tile 2", Modifiers::none());
+    cx.simulate_keystrokes("9 0 enter secondary-r");
+    view.read_with(cx, |c, _| {
+        assert_eq!(c.engine.active().map(|n| n.to_string()), Some("1.5".into()));
+        assert!(c.engine.programmer.is_empty());
+    });
+}
+
+#[gpui::test]
+fn channels_are_added_to_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    cx.simulate_keystrokes("space");
+    // Open cue 2, set the RGBW washes, Update: they go into cue 2.
+    click(cx, "cue 2", Modifiers::none());
+    click(cx, "tile 11", Modifiers::none());
+    cx.simulate_keystrokes("5 0 enter");
+    click(cx, "update", Modifiers::none());
+    view.read_with(cx, |c, _| {
+        assert_eq!(c.show.cues[1].moves[&11][&Param::Intensity], 0.5);
+        assert_eq!(c.engine.active(), Some(CueNumber::whole(1)), "cue 1 still plays");
+        assert_eq!(c.engine.programmer.len(), 1, "what was set stays on stage");
+        assert_eq!(c.notice.as_ref().map(|n| n.0.as_str()), Some("Updated cue 2. What you set stays on stage until you Clear."));
+    });
+    // With no cue open, Update adds to the active one.
+    view.update(cx, |c, cx| {
+        c.cue_selected = None;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("secondary-backspace");
+    click(cx, "tile 1", Modifiers::none());
+    cx.simulate_keystrokes("2 0 enter secondary-u");
+    assert_eq!(view.read_with(cx, |c, _| c.show.cues[0].moves[&1][&Param::Intensity]), 0.2);
+}

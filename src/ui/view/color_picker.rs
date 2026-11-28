@@ -1,0 +1,110 @@
+//! The programmer's color: swatches, the HSV picker, or RGB sliders.
+
+use super::*;
+
+impl Console {
+    pub(super) fn render_color(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let modes = ColorMode::ALL.map(|m| {
+            pill(gpui::SharedString::from(format!("color-mode-{m:?}")), m.label(), self.color_mode == m)
+                .debug_selector(move || format!("color mode {}", m.label()))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_color_mode(m, cx)))
+        });
+        let header = div().flex().items_center().justify_between().child(div().text_xs().text_color(Theme::text_muted()).child("Color")).child(div().flex().gap(px(4.)).children(modes));
+        let body = match self.color_mode {
+            ColorMode::Swatches => {
+                let swatches = SWATCHES.iter().enumerate().map(|(i, (name, rgbw))| {
+                    let rgbw = *rgbw;
+                    div()
+                        .id(("swatch", i))
+                        .debug_selector(move || format!("swatch {name}"))
+                        .size(px(22.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(Theme::border())
+                        .bg(color_of(rgbw))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(Theme::text()))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_color(rgbw, cx)))
+                });
+                div().flex().flex_wrap().gap(px(4.)).children(swatches)
+            }
+            ColorMode::Hsv => self.render_hsv(cx),
+            ColorMode::Rgb => {
+                let params: Vec<Param> = self.selected_params().into_iter().filter(|p| p.is_color()).collect();
+                let hex = self.shown_rgb().map(color::to_hex).unwrap_or_default();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(params.into_iter().map(|p| self.param_slider(p, cx)))
+                    .child(div().flex().items_center().justify_between().text_xs().child(div().text_color(Theme::text_muted()).child("Hex")).child(self.value_el(Field::Hex, hex, Theme::text(), 72., cx)))
+            }
+        };
+        div().flex().flex_col().gap(px(8.)).child(header).child(body)
+    }
+
+    pub(super) fn render_hsv(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let [h, s, v] = self.shown_hsv();
+        let rgba = |[r, g, b]: [f32; 3]| -> Hsla { Rgba { r, g, b, a: 1.0 }.into() };
+        let pure = rgba(color::hsv_to_rgb(h, 1.0, 1.0));
+        let white: Hsla = gpui::white();
+        let black: Hsla = gpui::black();
+        let handle = |border: Hsla| div().absolute().size(px(12.)).ml(px(-6.)).mt(px(-6.)).rounded_full().border_2().border_color(border).shadow_sm();
+        let square = div()
+            .id("color-square")
+            .debug_selector(|| "color square".into())
+            .relative()
+            .w_full()
+            .h(px(120.))
+            .rounded(px(4.))
+            .bg(pure)
+            .cursor_crosshair()
+            .child(div().absolute().inset_0().rounded(px(4.)).bg(linear_gradient(90., linear_color_stop(white, 0.), linear_color_stop(white.opacity(0.), 1.))))
+            .child(div().absolute().inset_0().rounded(px(4.)).bg(linear_gradient(180., linear_color_stop(black.opacity(0.), 0.), linear_color_stop(black, 1.))))
+            .child(bounds_probe(self.slider_bounds(Drag::SatVal)))
+            .child(handle(if v > 0.6 && s < 0.4 { black } else { white }).left(relative(s)).top(relative(1.0 - v)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.start_drag(Drag::SatVal, e.position, e.modifiers.shift, cx);
+            }));
+        let hues = (0..6).map(|i| {
+            let from = rgba(color::hsv_to_rgb(i as f32 * 60.0, 1.0, 1.0));
+            let to = rgba(color::hsv_to_rgb((i + 1) as f32 * 60.0, 1.0, 1.0));
+            div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)))
+        });
+        let strip = div()
+            .id("hue-strip")
+            .debug_selector(|| "hue strip".into())
+            .relative()
+            .w_full()
+            .h(px(14.))
+            .cursor_pointer()
+            .child(div().size_full().flex().rounded(px(3.)).overflow_hidden().children(hues))
+            .child(bounds_probe(self.slider_bounds(Drag::Hue)))
+            .child(div().absolute().top(px(-2.)).bottom(px(-2.)).w(px(4.)).ml(px(-2.)).left(relative(h / 360.0)).rounded(px(2.)).border_1().border_color(black).bg(white))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.start_drag(Drag::Hue, e.position, e.modifiers.shift, cx);
+            }));
+        let labeled = |label: &'static str, field: Field, shown: String, cx: &mut Context<Self>| {
+            div().flex().items_center().gap(px(2.)).text_xs().child(div().text_color(Theme::text_muted()).child(label)).child(self.value_el(field, shown, Theme::text(), 40., cx))
+        };
+        let hex = self.shown_rgb().map(color::to_hex).unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(square)
+            .child(strip)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(labeled("H", Field::Hue, format!("{}°", h.round() as u32 % 360), cx))
+                    .child(labeled("S", Field::Saturation, format!("{}%", (s * 100.0).round() as u32), cx))
+                    .child(labeled("B", Field::Brightness, format!("{}%", (v * 100.0).round() as u32), cx)),
+            )
+            .child(div().flex().items_center().justify_between().text_xs().child(div().text_color(Theme::text_muted()).child("Hex")).child(self.value_el(Field::Hex, hex, Theme::text(), 72., cx)))
+    }
+}

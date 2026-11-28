@@ -1,0 +1,44 @@
+//! The status bar: where the output goes, and the last notice.
+
+use super::*;
+
+impl Console {
+    pub(super) fn render_status_bar(&self) -> AnyElement {
+        let out = &self.show.output;
+        let universes: Vec<u16> = self.output.frame().universes.keys().copied().collect();
+        let dmx = match self.output.dmx_error() {
+            Some(e) => (e, true),
+            None if universes.is_empty() => (format!("{}: nothing patched", out.protocol.label()), false),
+            None => {
+                let to = if out.dmx_host.trim().is_empty() {
+                    if out.protocol == Protocol::ArtNet { "broadcast".to_string() } else { "multicast".to_string() }
+                } else {
+                    out.dmx_host.trim().to_string()
+                };
+                let list = universes.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                (format!("{} {to}, universe {list}", out.protocol.label()), false)
+            }
+        };
+        let item = |text: String, error: bool| div().flex_none().text_color(if error { Theme::error() } else { Theme::text_muted() }).child(text);
+        div()
+            .h(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .px(px(10.))
+            .bg(Theme::status_bar_bg())
+            .border_t_1()
+            .border_color(Theme::border_variant())
+            .text_xs()
+            .child(div().flex().items_center().gap(px(6.)).child(icon(Icon::Remote, px(12.), if dmx.1 { Theme::error() } else { Theme::text_muted() })).child(item(dmx.0, dmx.1)))
+            .child(item(format!("OSC {}:{}", out.osc_host, out.osc_port), false))
+            .child(match self.output.midi_status() {
+                Ok(_) => item(format!("MSC device {}", if out.msc_device == 127 { "all".to_string() } else { out.msc_device.to_string() }), false),
+                Err(e) => item(e, false),
+            })
+            .child(div().flex_1())
+            .children(self.notice.as_ref().map(|(text, error)| one_line(div().text_color(if *error { Theme::error() } else { Theme::text_muted() })).flex_initial().child(text.clone())))
+            .into_any_element()
+    }
+}

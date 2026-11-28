@@ -1,0 +1,162 @@
+//! The cue list, and the editor for the cue open in it.
+
+use super::*;
+
+impl Console {
+    pub(super) fn render_cues(&self, cx: &mut Context<Self>) -> AnyElement {
+        let now = self.now();
+        let active = self.engine.active();
+        let pending = self.engine.pending(&self.show).map(|c| c.number);
+        let progress = self.engine.progress(now);
+        let rows = self.show.cues.iter().enumerate().map(|(ix, cue)| {
+            let number = cue.number;
+            let is_active = active == Some(number);
+            let is_pending = pending == Some(number);
+            let selected = self.cue_selected == Some(number);
+            let triggers = !cue.osc.trim().is_empty() || !cue.msc.trim().is_empty();
+            div()
+                .id(("cue", ix))
+                .debug_selector(move || format!("cue {number}"))
+                .relative()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .text_sm()
+                .border_l_2()
+                .border_color(if is_active { Theme::success() } else if is_pending { Theme::warning() } else { gpui::transparent_black() })
+                .when(selected, |el| el.bg(Theme::selected()))
+                .hover(|s| s.bg(Theme::hover()))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    if e.click_count() == 2 {
+                        this.go_to(number, cx);
+                    } else {
+                        this.select_cue(number, cx);
+                    }
+                }))
+                .when_some(progress.filter(|_| is_active), |el, p| {
+                    el.child(div().absolute().left_0().top_0().bottom_0().w(gpui::relative(p)).bg(Theme::success().opacity(0.15)))
+                })
+                .child(mono(number.to_string()).w(px(44.)).flex_none().text_color(if is_active { Theme::success() } else { Theme::text() }))
+                .child(one_line(div().text_color(if cue.label.is_empty() { Theme::text_placeholder() } else { Theme::text() })).child(if cue.label.is_empty() {
+                    "No label".to_string()
+                } else {
+                    cue.label.clone()
+                }))
+                .when(triggers, |el| el.child(icon(Icon::Remote, px(12.), Theme::text_muted())))
+                .when_some(cue.follow, |el, f| el.child(div().flex_none().text_xs().text_color(Theme::warning()).child(format!("F {}", secs(f)))))
+                .child(mono(secs(cue.fade)).flex_none().w(px(40.)).flex().justify_end().text_xs().text_color(Theme::text_muted()))
+        }).collect::<Vec<_>>();
+        let editor = self.render_cue_editor(cx);
+        div()
+            .w(px(CUE_PANEL_WIDTH))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(Theme::panel_bg())
+            .border_r_1()
+            .border_color(Theme::border_variant())
+            .child(
+                div()
+                    .h(px(32.))
+                    .flex_none()
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(heading(format!("CUES  {}", self.show.cues.len())))
+                    .child(div().flex_1())
+                    .when(self.show.cues.len() > 1, |el| {
+                        el.child(
+                            div()
+                                .id("renumber")
+                                .debug_selector(|| "renumber".into())
+                                .text_xs()
+                                .text_color(Theme::text_muted())
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(Theme::text()))
+                                .on_click(cx.listener(|this, _, window, cx| this.renumber_cues(&RenumberCues, window, cx)))
+                                .child("Renumber"),
+                        )
+                    })
+                    .child(mono("FADE").text_xs().text_color(Theme::text_placeholder())),
+            )
+            .child(
+                div()
+                    .id("cue-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(self.show.cues.is_empty(), |el| {
+                        el.child(div().px(px(10.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Set some levels, then press Record to make cue 1."))
+                    })
+                    .children(rows),
+            )
+            .children(editor)
+            .into_any_element()
+    }
+
+    pub(super) fn render_cue_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let number = self.cue_selected?;
+        self.show.cues.iter().find(|c| c.number == number)?;
+        let row = |label: &str, field: Field, placeholder: &str, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().w(px(52.)).flex_none().text_xs().text_color(Theme::text_muted()).child(label.to_string()))
+                .child(div().flex_1().min_w_0().child(self.field_el(field, placeholder, cx)))
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(10.))
+                .border_t_1()
+                .border_color(Theme::border_variant())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(heading(format!("CUE {number}")))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(4.))
+                                .child(
+                                    button("cue-blind", if self.blind { "Done" } else { "Edit blind" }, Some(Icon::Sliders), if self.blind { Tone::Primary } else { Tone::Plain }, true)
+                                        .debug_selector(|| "blind".into())
+                                        .on_click(cx.listener(|this, _, window, cx| this.toggle_blind(&Blind, window, cx))),
+                                )
+                                .child(button("cue-go-to", "Go to", Some(Icon::Play), Tone::Plain, true).on_click(cx.listener(move |this, _, _, cx| this.go_to(number, cx))))
+                                .child(icon_button("cue-delete", Icon::Trash, false, cx.listener(move |this, _, _, cx| this.delete_cue(number, cx))))
+                                .child(icon_button("cue-close", Icon::Close, false, cx.listener(|this, _, _, cx| {
+                                    this.commit_editing(cx);
+                                    this.cue_selected = None;
+                                    this.blind = false;
+                                    cx.notify();
+                                }))),
+                        ),
+                )
+                .child(row("Number", Field::CueNumber, "", cx))
+                .child(row("Label", Field::CueLabel, "No label", cx))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().flex_1().child(row("Fade", Field::CueFade, "0", cx)))
+                        .child(div().flex_1().child(row("Follow", Field::CueFollow, "Off", cx))),
+                )
+                .child(row("OSC", Field::CueOsc, "/airsplice/clip/2", cx))
+                .child(row("MSC", Field::CueMsc, "GO 2", cx))
+                .child(div().text_xs().text_color(Theme::text_placeholder()).child("Fade and follow in seconds. Follow starts the next cue that long after this one."))
+                .into_any_element(),
+        )
+    }
+}

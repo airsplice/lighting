@@ -167,47 +167,10 @@ version adds are kept too. The `lighting` section has its own `version`,
 as the player's does; a show from a newer version is refused rather than
 misread. A dot after the show's name means changes not
 yet saved. New and Open ask before replacing a show with unsaved changes.
-Shows saved as `.airlight` by the first version still open; Save then
+Shows saved as `.airlight` before the first release still open; Save then
 writes them as `.airsplice`.
 
-```yaml
-version: 1
-lighting:
-  version: 1               # the lighting section's version
-  output:
-    protocol: artnet       # or sacn
-    osc_host: 127.0.0.1
-    osc_port: 8000
-    msc_device: 127
-    msc_format: all        # lighting, video or all
-  patch:
-  - channel: 21
-    name: Spot 1
-    kind: moving_head      # dimmer, rgb, rgb_dimmer, rgbw, moving_head, player
-    universe: 1
-    address: 141
-  cues:
-  - number: 2.5
-    label: Night
-    fade: 5                # seconds
-    follow: 2              # seconds after it starts, optional
-    moves:                 # only what the cue changes, 0 to 1
-      21: {intensity: 0.8, pan: 0.35, tilt: 0.6}
-    osc: /airsplice/clip/2
-    msc: GO 2
-```
-
-Building needs airsplice-player checked out beside this repository: the
-file format's crate lives there (`../airsplice-player/crates/file`).
-
-## Layout
-
-| Path | What |
-|------|------|
-| `src/show.rs` | The show: fixture library, patch, cues, output settings, the demo |
-| `src/engine.rs` | Playback: tracking, fades, GO, BACK, follows, recording, DMX levels |
-| `src/output/` | The DMX thread, Art-Net, sACN, OSC and MSC packets, MIDI out |
-| `src/ui/` | The console window, in airsplice-player's theme and icons |
+The format is described in [docs/file-format.md](docs/file-format.md).
 
 ## Known limitations
 
@@ -217,3 +180,10 @@ file format's crate lives there (`../airsplice-player/crates/file`).
 - The fixture library is fixed; there is no fixture editor yet.
 - Typed fields add and delete at the end only (no cursor movement).
 - Channels are selected with the mouse; there is no command line yet.
+
+## Development
+
+Building needs airsplice-player checked out beside this repository. How
+to build, the checks to run before a push, and how the code is laid out
+are in [docs/development.md](docs/development.md) and
+[docs/architecture.md](docs/architecture.md).

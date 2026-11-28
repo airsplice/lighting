@@ -152,25 +152,6 @@ pub fn slider(id: impl Into<ElementId>, fraction: f32, bounds: BoundsCell, color
     )
 }
 
-/// Where `x` falls along `bounds`, 0 to 1.
-pub fn fraction_in(bounds: &BoundsCell, x: Pixels) -> Option<f32> {
-    let b = bounds.get()?;
-    let w = f32::from(b.size.width);
-    (w > 0.0).then(|| (f32::from(x - b.origin.x) / w).clamp(0.0, 1.0))
-}
-
-/// Where values `x` and `y` (0 to 1, `y` up) sit in a pad's `bounds`.
-pub fn pad_point(bounds: Bounds<Pixels>, x: f32, y: f32) -> gpui::Point<Pixels> {
-    gpui::point(bounds.origin.x + bounds.size.width * x.clamp(0.0, 1.0), bounds.origin.y + bounds.size.height * (1.0 - y.clamp(0.0, 1.0)))
-}
-
-/// The values (0 to 1, `y` up) at `at` in a pad's `bounds`.
-pub fn pad_values(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> (f32, f32) {
-    let w = f32::from(bounds.size.width).max(1.0);
-    let h = f32::from(bounds.size.height).max(1.0);
-    (((f32::from(at.x - bounds.origin.x)) / w).clamp(0.0, 1.0), (1.0 - f32::from(at.y - bounds.origin.y) / h).clamp(0.0, 1.0))
-}
-
 /// Records an element's bounds during layout, laid over it.
 pub fn bounds_probe(bounds: BoundsCell) -> impl IntoElement {
     canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()

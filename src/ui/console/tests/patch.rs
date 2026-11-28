@@ -1,0 +1,87 @@
+//! The patch, the output settings, and every view drawing.
+
+use super::*;
+
+#[gpui::test]
+fn fixtures_are_patched_from_the_form(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    // Empty: the welcome offers to patch.
+    click(cx, "welcome-patch-button", Modifiers::none());
+    assert_eq!(view.read_with(cx, |c, _| c.view), View::Patch);
+    view.update(cx, |c, cx| c.set_add_kind(FixtureKind::Rgbw, cx));
+    view.update(cx, |c, cx| c.start_editing(Field::AddCount, cx));
+    cx.simulate_keystrokes("backspace 4 tab");
+    view.update(cx, |c, cx| c.start_editing(Field::AddChannel, cx));
+    cx.simulate_keystrokes("backspace 1 1 enter");
+    view.update(cx, |c, cx| c.add_fixtures(cx));
+    view.read_with(cx, |c, _| {
+        let at: Vec<_> = c.show.patch.iter().map(|f| (f.channel, f.address)).collect();
+        assert_eq!(at, [(11, 1), (12, 5), (13, 9), (14, 13)]);
+        assert_eq!((c.add.channel, c.add.address), (15, 17), "the form moves on");
+    });
+    // A clash is shown, not refused.
+    view.update(cx, |c, cx| c.start_editing(Field::FixtureAddress(14), cx));
+    cx.simulate_keystrokes("backspace backspace 1 0 enter");
+    assert_eq!(view.read_with(cx, |c, _| c.show.conflicts()), [13, 14]);
+    // Beyond the universe is refused.
+    view.update(cx, |c, cx| c.start_editing(Field::FixtureAddress(14), cx));
+    cx.simulate_keystrokes("backspace backspace 5 1 2 enter");
+    assert_eq!(view.read_with(cx, |c, _| (c.show.fixture(14).unwrap().address, c.invalid)), (10, Some(Field::FixtureAddress(14))));
+    view.update(cx, |c, cx| c.remove_fixture(14, cx));
+    assert!(view.read_with(cx, |c, _| c.show.conflicts().is_empty()));
+    // The DMX goes out for what is patched.
+    assert_eq!(view.read_with(cx, |c, _| c.output.frame().universes.keys().copied().collect::<Vec<_>>()), [1]);
+}
+
+#[gpui::test]
+fn settings_choose_where_the_output_goes(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    cx.simulate_keystrokes("secondary-,");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings").is_some());
+    view.update(cx, |c, cx| c.set_protocol(Protocol::Sacn, cx));
+    assert_eq!(view.read_with(cx, |c, _| c.output.frame().protocol), Some(Protocol::Sacn));
+    view.update(cx, |c, cx| c.start_editing(Field::DmxHost, cx));
+    cx.simulate_keystrokes("d e s k enter");
+    assert_eq!(view.read_with(cx, |c, _| (c.show.output.dmx_host.clone(), c.invalid)), (String::new(), Some(Field::DmxHost)));
+    view.update(cx, |c, cx| c.start_editing(Field::DmxHost, cx));
+    cx.simulate_keystrokes("1 0 . 0 . 0 . 9 enter");
+    assert_eq!(view.read_with(cx, |c, _| c.output.frame().host), "10.0.0.9");
+    view.update(cx, |c, cx| c.start_editing(Field::MscDevice, cx));
+    cx.simulate_keystrokes("backspace backspace backspace 1 1 5 enter");
+    assert_eq!(view.read_with(cx, |c, _| c.show.output.msc_device), 127, "115 is a group, not a device");
+    view.update(cx, |c, cx| c.start_editing(Field::OscPort, cx));
+    cx.simulate_keystrokes("backspace backspace backspace backspace 9 0 0 0 enter");
+    assert_eq!(view.read_with(cx, |c, _| c.show.output.osc_port), 9000);
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |c, _| c.settings_open));
+}
+
+#[gpui::test]
+fn every_view_draws(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    assert!(cx.debug_bounds("welcome-demo-button").is_some(), "the welcome on an empty show");
+    with_demo(&view, cx);
+    view.update(cx, |c, cx| {
+        let mut show = Show::demo();
+        show.add_fixtures(FixtureKind::Player, 1, 101, 2, 1).unwrap();
+        show.cues.push(Cue { number: CueNumber::whole(4), label: "A very long label that will not fit in the cue list at all".into(), follow: Some(2.0), ..Cue::default() });
+        c.load_show(show);
+        c.selected = [1, 11, 21, 101].into();
+        c.cue_selected = Some(CueNumber::whole(4));
+        cx.notify();
+    });
+    cx.simulate_keystrokes("space");
+    set_time(&view, cx, 1.0);
+    cx.run_until_parked();
+    for selector in ["tile 101", "swatch Red", "go", "cue 4", "field-CueOsc"] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    cx.simulate_keystrokes("secondary-2");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("field-AddCount").is_some());
+    cx.simulate_keystrokes("secondary-,");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings").is_some());
+}
