@@ -5,6 +5,9 @@ edition = "2024"
 description = "A cue-based lighting console with a Zed-style UI: DMX over Art-Net and sACN, OSC and MIDI Show Control"
 license = "Apache-2.0"
 
+[workspace]
+members = [".", "crates/fixture"]
+
 [dependencies]
 # UI: Zed's own GPU-accelerated UI framework, as in airsplice-player.
 gpui = "0.2.2"
@@ -20,7 +23,22 @@ if-addrs = "0.15.0"
 # under a `lighting` section. The crate lives in airsplice-player, checked
 # out beside this repository.
 airsplice-file = { path = "../airsplice-player/crates/file" }
+# Fixture types (DMX, OSC and MIDI modes), the Open Fixture Library and
+# GDTF import (crates/fixture).
+airsplice-fixture = { path = "crates/fixture" }
 serde_norway = "0.9.42"
+
+# USB DMX interfaces through termios.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# MIDI out to fixtures and controllers through the ALSA sequencer.
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa = "0.11"
+
+# USB DMX interfaces (serial ports) and MIDI out through Win32.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_System_IO", "Win32_Media", "Win32_Media_Audio", "Win32_System_Registry"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
@@ -38,3 +56,8 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
+
+[patch.crates-io]
+# xattr (via GPUI) no longer builds on Linux with current libc; this uses
+# airsplice-player's patched copy, as airsplice-display does.
+xattr = { path = "../airsplice-player/vendor/xattr" }

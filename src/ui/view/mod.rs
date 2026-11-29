@@ -25,7 +25,7 @@ use crate::ui::icons::Icon;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::*;
 use crate::engine::Source;
-use crate::show::{FixtureKind, MscFormat, Param, Protocol};
+use crate::show::{MscFormat, Param, Protocol};
 
 const CUE_PANEL_WIDTH: f32 = 320.;
 const PROGRAMMER_WIDTH: f32 = 272.;

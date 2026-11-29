@@ -1,15 +1,115 @@
-//! Patch: the Add fixtures form and the patch table.
+//! Patch: the library and the Add fixtures form, the patch table, and the
+//! fixture editor in their place while a type is being made or changed.
+
+use airsplice_fixture::{Address, Attribute, Destination, Midi, Protocol as Speaks};
+use gpui::{ElementId, anchored, deferred};
 
 use super::*;
+use crate::show::library;
 
 impl Console {
+    /// A field with a small label over it.
+    fn labeled(&self, label: &str, field: Field, width: f32, placeholder: &str, cx: &mut Context<Self>) -> gpui::Div {
+        div().w(px(width)).flex().flex_col().gap(px(2.)).child(div().text_xs().text_color(Theme::text_muted()).child(label.to_string())).child(self.field_el(field, placeholder, cx))
+    }
+
     pub(super) fn render_patch(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.editor.is_some() {
+            return self.render_fixture_editor(cx);
+        }
         let conflicts = self.show.conflicts();
-        let kinds = FixtureKind::ALL.iter().map(|&k| pill(gpui::SharedString::from(format!("kind-{k:?}")), k.label(), self.add.kind == k).on_click(cx.listener(move |this, _, _, cx| this.set_add_kind(k, cx)))).collect::<Vec<_>>();
-        let labeled = |label: &str, field: Field, width: f32, cx: &mut Context<Self>| {
-            div().w(px(width)).flex().flex_col().gap(px(2.)).child(div().text_xs().text_color(Theme::text_muted()).child(label.to_string())).child(self.field_el(field, "", cx))
-        };
-        let footprint = self.add.kind.footprint();
+        let chosen = self.add.t.as_ref().map(|t| t.key.clone());
+        let results = self
+            .add
+            .found
+            .iter()
+            .map(|f| {
+                let key = f.key.clone();
+                let on = chosen.as_deref() == Some(f.key.as_str());
+                let selector = format!("library {}", f.key);
+                div()
+                    .id(ElementId::Name(format!("library-{}", f.key).into()))
+                    .debug_selector(move || selector.clone())
+                    .h(px(26.))
+                    .px(px(8.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(4.))
+                    .when(on, |el| el.bg(Theme::selected()))
+                    .hover(|s| s.bg(Theme::hover()))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.choose_type(&key, cx);
+                    }))
+                    .child(one_line(div().text_sm().text_color(Theme::text())).child(f.title.clone()))
+                    .child(div().flex_none().text_xs().text_color(Theme::text_placeholder()).child(library::source_label(&f.key)))
+            })
+            .collect::<Vec<_>>();
+        let detail = self.add.t.as_ref().map(|t| {
+            let key = t.key.clone();
+            let own = self.library.is_own(&key);
+            let mode = self.add.mode();
+            let modes = t
+                .modes
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    pill(ElementId::Name(format!("add-mode-{i}").into()), mode_label(m), i == self.add.mode)
+                        .debug_selector(move || format!("add-mode-{i}"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_add_mode(i, cx)))
+                })
+                .collect::<Vec<_>>();
+            let place: Vec<AnyElement> = match mode.map_or(Speaks::Dmx, |m| m.protocol) {
+                Speaks::Dmx => vec![
+                    self.labeled("Universe", Field::AddUniverse, 72., "", cx).into_any_element(),
+                    self.labeled("Address", Field::AddAddress, 72., "", cx).into_any_element(),
+                ],
+                Speaks::Osc => vec![self.labeled("Host", Field::AddHost, 140., "127.0.0.1", cx).into_any_element(), self.labeled("Port", Field::AddPort, 72., "", cx).into_any_element()],
+                Speaks::Midi => vec![
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_xs().text_color(Theme::text_muted()).child("MIDI output"))
+                        .child(div().flex().flex_wrap().gap(px(4.)).children(self.midi_ports.iter().enumerate().map(|(i, p)| {
+                            let name = p.clone();
+                            pill(ElementId::Name(format!("add-midi-{i}").into()), p.clone(), *p == self.add.midi_port).on_click(cx.listener(move |this, _, _, cx| this.set_add_midi_port(name.clone(), cx)))
+                        })).when(self.midi_ports.is_empty(), |el| el.child(div().text_xs().text_color(Theme::text_placeholder()).child("None found"))))
+                        .into_any_element(),
+                    self.labeled("Channel", Field::AddMidiChannel, 64., "", cx).into_any_element(),
+                ],
+            };
+            let footprint = self.add.footprint();
+            let (edit_key, delete_key) = (key.clone(), key.clone());
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(div().flex().items_center().gap(px(8.)).child(one_line(div().text_sm().font_weight(FontWeight::SEMIBOLD)).child(t.title())).child(
+                    button("library-edit", if own { "Edit" } else { "Edit a copy" }, None, Tone::Plain, true).debug_selector(|| "library-edit".into()).on_click(cx.listener(move |this, _, _, cx| this.edit_fixture_type(&edit_key, false, cx))),
+                ).when(own, |el| el.child(icon_button("library-delete", Icon::Trash, false, cx.listener(move |this, _, _, cx| this.delete_fixture_type(&delete_key, cx))).debug_selector(|| "library-delete".into()))))
+                .child(div().flex().flex_wrap().gap(px(6.)).children(modes))
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(px(10.))
+                        .child(self.labeled("How many", Field::AddCount, 72., "", cx))
+                        .child(self.labeled("From channel", Field::AddChannel, 96., "", cx))
+                        .children(place)
+                        .child(button("patch-add", "Add", Some(Icon::Plus), Tone::Primary, true).on_click(cx.listener(|this, _, _, cx| this.add_fixtures(cx)))),
+                )
+                .when(mode.is_some_and(|m| m.protocol == Speaks::Dmx), |el| {
+                    el.child(div().text_xs().text_color(Theme::text_placeholder()).child(format!("{footprint} DMX channel{} each", if footprint == 1 { "" } else { "s" })))
+                })
+                .children(library::note(t).map(|n| div().text_xs().text_color(Theme::warning()).child(n)))
+                .when(key.starts_with("ofl/"), |el| el.child(div().text_xs().text_color(Theme::text_placeholder()).child("From the Open Fixture Library (MIT licence)")))
+        });
         let header = |text: &str, width: Option<f32>| {
             let el = div().text_xs().text_color(Theme::text_placeholder()).child(text.to_string());
             match width {
@@ -17,38 +117,93 @@ impl Console {
                 None => el.flex_1().min_w_0(),
             }
         };
-        let rows = self.show.patch.iter().map(|f| {
-            let channel = f.channel;
-            let conflict = conflicts.contains(&channel);
-            div()
-                .id(("patch-row", channel as usize))
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(8.))
-                .border_b_1()
-                .border_color(Theme::border_variant())
-                .text_sm()
-                .child(mono(channel.to_string()).w(px(48.)).flex_none())
-                .child(div().flex_1().min_w_0().child(self.field_el(Field::FixtureName(channel), "No name", cx)))
-                .child(one_line(div().text_color(Theme::text_muted())).w(px(150.)).flex_none().child(f.kind.label()))
-                .child(div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureUniverse(channel), "", cx)))
-                .child(div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureAddress(channel), "", cx)))
-                .child(
-                    div()
-                        .w(px(84.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_xs()
-                        .text_color(if conflict { Theme::error() } else { Theme::text_placeholder() })
-                        .when(conflict, |el| el.child(icon(Icon::Warning, px(12.), Theme::error())))
-                        .child(if conflict { "Overlaps".to_string() } else { format!("to {}", f.last_address()) }),
-                )
-                .child(icon_button(("unpatch", channel as usize), Icon::Close, false, cx.listener(move |this, _, _, cx| this.remove_fixture(channel, cx))))
-        }).collect::<Vec<_>>();
+        let rows = self
+            .show
+            .patch
+            .iter()
+            .map(|f| {
+                let channel = f.channel;
+                let conflict = conflicts.contains(&channel);
+                let t = self.show.type_of(f);
+                let type_text = match (t, self.show.mode_of(f)) {
+                    (Some(t), Some(m)) if t.modes.len() > 1 => format!("{}, {}", t.title(), m.name),
+                    (Some(t), Some(_)) => t.title(),
+                    (Some(t), None) => format!("{}, no mode {}", t.title(), f.mode),
+                    (None, _) => "Type missing".into(),
+                };
+                let key = f.type_key.clone();
+                let place: Vec<AnyElement> = match &f.at {
+                    Destination::Dmx { .. } => vec![
+                        div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureUniverse(channel), "", cx)).into_any_element(),
+                        div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureAddress(channel), "", cx)).into_any_element(),
+                    ],
+                    Destination::Osc { .. } => vec![
+                        div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureHost(channel), "Host", cx)).into_any_element(),
+                        div().w(px(64.)).flex_none().child(self.field_el(Field::FixturePort(channel), "Port", cx)).into_any_element(),
+                    ],
+                    Destination::Midi { port, .. } => {
+                        // A click moves it to the next MIDI output.
+                        let next = self.midi_ports.iter().position(|p| p == port).map_or(0, |i| i + 1) % self.midi_ports.len().max(1);
+                        let next = self.midi_ports.get(next).cloned();
+                        vec![
+                            pill(("midi-port", channel as usize), if port.is_empty() { "No output".to_string() } else { port.clone() }, false)
+                                .w(px(64.))
+                                .overflow_hidden()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(p) = next.clone() {
+                                        this.set_fixture_midi_port(channel, p, cx);
+                                    }
+                                }))
+                                .into_any_element(),
+                            div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureMidiChannel(channel), "", cx)).into_any_element(),
+                        ]
+                    }
+                };
+                let status = match self.show.last_address(f) {
+                    _ if conflict => "Overlaps".to_string(),
+                    Some(last) => format!("to {last}"),
+                    None => String::new(),
+                };
+                div()
+                    .id(("patch-row", channel as usize))
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .border_b_1()
+                    .border_color(Theme::border_variant())
+                    .text_sm()
+                    .child(mono(channel.to_string()).w(px(48.)).flex_none())
+                    .child(div().flex_1().min_w_0().child(self.field_el(Field::FixtureName(channel), "No name", cx)))
+                    .child(
+                        div()
+                            .id(("patch-type", channel as usize))
+                            .debug_selector(move || format!("patch-type {channel}"))
+                            .w(px(180.))
+                            .flex_none()
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(Theme::text()))
+                            .text_color(Theme::text_muted())
+                            .on_click(cx.listener(move |this, _, _, cx| this.edit_fixture_type(&key, true, cx)))
+                            .child(one_line(div()).child(type_text)),
+                    )
+                    .children(place)
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .text_xs()
+                            .text_color(if conflict { Theme::error() } else { Theme::text_placeholder() })
+                            .when(conflict, |el| el.child(icon(Icon::Warning, px(12.), Theme::error())))
+                            .child(status),
+                    )
+                    .child(icon_button(("unpatch", channel as usize), Icon::Close, false, cx.listener(move |this, _, _, cx| this.remove_fixture(channel, cx))))
+            })
+            .collect::<Vec<_>>();
         div()
             .id("patch")
             .flex_1()
@@ -70,24 +225,38 @@ impl Console {
                     .border_color(Theme::border_variant())
                     .bg(Theme::panel_bg())
                     .child(heading("ADD FIXTURES"))
-                    .child(div().flex().flex_wrap().gap(px(6.)).children(kinds))
                     .child(
                         div()
                             .flex()
-                            .items_end()
-                            .gap(px(10.))
-                            .child(labeled("How many", Field::AddCount, 72., cx))
-                            .child(labeled("From channel", Field::AddChannel, 96., cx))
-                            .child(labeled("Universe", Field::AddUniverse, 72., cx))
-                            .child(labeled("Address", Field::AddAddress, 72., cx))
-                            .child(button("patch-add", "Add", Some(Icon::Plus), Tone::Primary, true).on_click(cx.listener(|this, _, _, cx| this.add_fixtures(cx)))),
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().w(px(320.)).flex_none().child(self.field_el(Field::AddSearch, "Search fixtures", cx)))
+                            .child(div().flex_1())
+                            .child(button("library-new", "New type", Some(Icon::Plus), Tone::Plain, true).debug_selector(|| "library-new".into()).on_click(cx.listener(|this, _, _, cx| this.new_fixture_type(None, false, cx))))
+                            .child(button("library-import", "Import GDTF", None, Tone::Plain, true).debug_selector(|| "library-import".into()).on_click(cx.listener(|this, _, window, cx| this.import_gdtf(window, cx)))),
                     )
-                    .child(div().text_xs().text_color(Theme::text_placeholder()).child(format!(
-                        "{} uses {footprint} DMX channel{} each. Fixtures are numbered and addressed one after another.",
-                        self.add.kind.label(),
-                        if footprint == 1 { "" } else { "s" }
-                    )))
-                    .children(self.add.kind.note().map(|n| div().text_xs().text_color(Theme::warning()).child(n))),
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .id("library-results")
+                                    .w(px(320.))
+                                    .h(px(200.))
+                                    .flex_none()
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(Theme::border_variant())
+                                    .p(px(4.))
+                                    .when(self.add.found.is_empty(), |el| el.child(div().p(px(6.)).text_sm().text_color(Theme::text_placeholder()).child("No fixtures found")))
+                                    .children(results),
+                            )
+                            .children(detail),
+                    ),
             )
             .child(
                 div()
@@ -102,15 +271,236 @@ impl Console {
                             .px(px(8.))
                             .child(header("CHANNEL", Some(48.)))
                             .child(header("NAME", None))
-                            .child(header("TYPE", Some(150.)))
-                            .child(header("UNIVERSE", Some(64.)))
-                            .child(header("ADDRESS", Some(64.)))
+                            .child(header("TYPE", Some(180.)))
+                            .map(|el| {
+                                // DMX fixtures' universe and address; others' host and port, or output and channel.
+                                if self.show.patch.iter().all(|f| f.dmx().is_some()) {
+                                    el.child(header("UNIVERSE", Some(64.))).child(header("ADDRESS", Some(64.)))
+                                } else {
+                                    el.child(header("WHERE", Some(138.)))
+                                }
+                            })
                             .child(header("", Some(84.)))
                             .child(div().w(px(24.)).flex_none()),
                     )
                     .when(self.show.patch.is_empty(), |el| el.child(div().px(px(8.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Nothing patched yet.")))
                     .children(rows),
             )
+            .into_any_element()
+    }
+
+    fn render_fixture_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(e) = &self.editor else { return div().into_any_element() };
+        let t = &e.t;
+        let mode = &t.modes[e.mode.min(t.modes.len() - 1)];
+        let ed = |f: EditorField| Field::Editor(f);
+        let modes = t
+            .modes
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                pill(ElementId::Name(format!("editor-mode-{i}").into()), m.name.clone(), i == e.mode).debug_selector(move || format!("editor-mode-{i}")).on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit(cx, |e| {
+                        e.mode = i;
+                        e.open = None;
+                    })
+                }))
+            })
+            .collect::<Vec<_>>();
+        let protocols = Speaks::ALL
+            .iter()
+            .map(|&p| {
+                let id = format!("editor-protocol-{}", p.label());
+                pill(ElementId::Name(id.clone().into()), p.label(), mode.protocol == p).debug_selector(move || id.clone()).on_click(cx.listener(move |this, _, _, cx| this.editor_protocol(p, cx)))
+            })
+            .collect::<Vec<_>>();
+        let rows = mode
+            .controls
+            .iter()
+            .enumerate()
+            .map(|(c, control)| {
+                let address: Vec<AnyElement> = match &control.address {
+                    Address::Dmx(ch) => {
+                        let bits = ch.len().clamp(1, 3);
+                        let mut v = vec![div().w(px(48.)).flex_none().child(self.field_el(ed(EditorField::ControlChannel(c)), "", cx)).into_any_element()];
+                        v.extend([(1, "8 bit"), (2, "16"), (3, "24")].map(|(n, label)| {
+                            pill(ElementId::Name(format!("control-{c}-bits-{n}").into()), label, bits == n).on_click(cx.listener(move |this, _, _, cx| this.editor_bits(c, n, cx))).into_any_element()
+                        }));
+                        v
+                    }
+                    Address::Osc { .. } => vec![
+                        div().w(px(140.)).flex_none().child(self.field_el(ed(EditorField::OscPath(c)), "/address", cx)).into_any_element(),
+                        div().w(px(48.)).flex_none().child(self.field_el(ed(EditorField::OscMin(c)), "", cx)).into_any_element(),
+                        div().w(px(48.)).flex_none().child(self.field_el(ed(EditorField::OscMax(c)), "", cx)).into_any_element(),
+                    ],
+                    Address::Midi(m) => {
+                        let kind = match m {
+                            Midi::Cc(_) => 0,
+                            Midi::Note(_) => 1,
+                            Midi::Program => 2,
+                            Midi::Pitch => 3,
+                        };
+                        let mut v: Vec<AnyElement> = ["CC", "Note", "Program", "Pitch"]
+                            .iter()
+                            .enumerate()
+                            .map(|(k, label)| pill(ElementId::Name(format!("control-{c}-midi-{k}").into()), *label, kind == k).on_click(cx.listener(move |this, _, _, cx| this.editor_midi_kind(c, k, cx))).into_any_element())
+                            .collect();
+                        if matches!(m, Midi::Cc(_) | Midi::Note(_)) {
+                            v.push(div().w(px(44.)).flex_none().child(self.field_el(ed(EditorField::MidiNumber(c)), "", cx)).into_any_element());
+                        }
+                        v
+                    }
+                };
+                let osc = matches!(control.address, Address::Osc { .. });
+                let open = e.open == Some(c) && !osc;
+                let ranges = control.ranges.len();
+                let menu_open = self.menu == Some(Menu::Attribute(c));
+                let attribute = div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        pill(ElementId::Name(format!("control-{c}-attribute").into()), control.attribute.label(), menu_open)
+                            .w(px(124.))
+                            .debug_selector(move || format!("control-{c}-attribute"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_menu(Menu::Attribute(c), cx))),
+                    )
+                    .when(menu_open, |el| {
+                        let items = Attribute::ALL.iter().map(|&a| {
+                            let id = format!("attribute-{}", a.label());
+                            div()
+                                .id(ElementId::Name(id.clone().into()))
+                                .debug_selector(move || id.clone())
+                                .h(px(24.))
+                                .px(px(8.))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .rounded(px(4.))
+                                .text_sm()
+                                .text_color(if a == control.attribute { Theme::accent() } else { Theme::text() })
+                                .hover(|s| s.bg(Theme::hover()))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| this.pick_attribute(c, a, cx)))
+                                .child(a.label())
+                        });
+                        el.child(div().absolute().top(relative(1.)).left_0().child(deferred(
+                            anchored().snap_to_window_with_margin(px(8.)).child(
+                                div()
+                                    .id("attribute-menu")
+                                    .occlude()
+                                    .mt(px(4.))
+                                    .w(px(200.))
+                                    .max_h(px(280.))
+                                    .overflow_y_scroll()
+                                    .p(px(4.))
+                                    .flex()
+                                    .flex_col()
+                                    .bg(Theme::elevated_bg())
+                                    .border_1()
+                                    .border_color(Theme::border())
+                                    .rounded(px(6.))
+                                    .shadow_lg()
+                                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                        this.menu = None;
+                                        cx.notify();
+                                    }))
+                                    .children(items),
+                            ),
+                        )))
+                    });
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .py(px(4.))
+                    .border_b_1()
+                    .border_color(Theme::border_variant())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().w(px(150.)).flex_none().child(self.field_el(ed(EditorField::ControlName(c)), "Name", cx)))
+                            .child(attribute)
+                            .children(address)
+                            .child(div().text_xs().text_color(Theme::text_muted()).child("Default"))
+                            .child(div().w(px(64.)).flex_none().child(self.field_el(ed(EditorField::ControlDefault(c)), "", cx)))
+                            .child(div().flex_1())
+                            .when(!osc, |el| {
+                                el.child(button(ElementId::Name(format!("control-{c}-ranges").into()), if ranges > 0 { format!("Ranges ({ranges})") } else { "Ranges".into() }, None, Tone::Plain, true).on_click(cx.listener(move |this, _, _, cx| {
+                                    this.edit(cx, |e| e.open = if e.open == Some(c) { None } else { Some(c) })
+                                })))
+                            })
+                            .child(icon_button(ElementId::Name(format!("control-{c}-remove").into()), Icon::Close, false, cx.listener(move |this, _, _, cx| this.editor_remove_control(c, cx)))),
+                    )
+                    .when(open, |el| {
+                        el.child(
+                            div()
+                                .pl(px(24.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .children(control.ranges.iter().enumerate().map(|(r, _)| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(div().w(px(64.)).flex_none().child(self.field_el(ed(EditorField::RangeFrom(c, r)), "", cx)))
+                                        .child(div().text_xs().text_color(Theme::text_muted()).child("to"))
+                                        .child(div().w(px(64.)).flex_none().child(self.field_el(ed(EditorField::RangeTo(c, r)), "", cx)))
+                                        .child(div().w(px(240.)).flex_none().child(self.field_el(ed(EditorField::RangeLabel(c, r)), "What it does", cx)))
+                                        .child(icon_button(ElementId::Name(format!("range-{c}-{r}-remove").into()), Icon::Close, false, cx.listener(move |this, _, _, cx| this.editor_remove_range(c, r, cx))))
+                                }))
+                                .child(div().flex().child(button(ElementId::Name(format!("control-{c}-add-range").into()), "Add range", Some(Icon::Plus), Tone::Plain, true).on_click(cx.listener(move |this, _, _, cx| this.editor_add_range(c, cx))))),
+                        )
+                    })
+            })
+            .collect::<Vec<_>>();
+        let problem = t.problem();
+        div()
+            .id("fixture-editor")
+            .debug_selector(|| "fixture-editor".into())
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .bg(Theme::editor_bg())
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(10.))
+                    .child(self.labeled("Manufacturer", ed(EditorField::Manufacturer), 180., "", cx))
+                    .child(self.labeled("Model", ed(EditorField::Model), 220., "", cx))
+                    .child(div().flex_1())
+                    .child(button("editor-cancel", "Cancel", None, Tone::Plain, true).debug_selector(|| "editor-cancel".into()).on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))))
+                    .child(button("editor-save", "Save", None, Tone::Primary, true).debug_selector(|| "editor-save".into()).on_click(cx.listener(|this, _, _, cx| this.save_fixture_type(cx)))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(modes)
+                    .child(icon_button("editor-add-mode", Icon::Plus, false, cx.listener(|this, _, _, cx| this.editor_add_mode(cx)))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(10.))
+                    .child(self.labeled("Mode", ed(EditorField::ModeName), 180., "", cx))
+                    .child(div().flex().gap(px(4.)).children(protocols))
+                    .child(div().flex_1())
+                    .when(t.modes.len() > 1, |el| el.child(button("editor-remove-mode", "Remove mode", None, Tone::Plain, true).on_click(cx.listener(|this, _, _, cx| this.editor_remove_mode(cx))))),
+            )
+            .child(div().flex().flex_col().children(rows))
+            .child(div().flex().child(button("editor-add-control", "Add control", Some(Icon::Plus), Tone::Plain, true).debug_selector(|| "editor-add-control".into()).on_click(cx.listener(|this, _, _, cx| this.editor_add_control(cx)))))
+            .when_some(problem, |el, p| el.child(div().text_xs().text_color(Theme::warning()).child(p)))
             .into_any_element()
     }
 }

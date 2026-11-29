@@ -88,21 +88,21 @@ fn a_cue_is_edited_blind_without_playing_it(cx: &mut gpui::TestAppContext) {
     click(cx, "blind", Modifiers::none());
     assert_eq!(view.read_with(cx, |c, _| c.blind_cue()), Some(CueNumber::whole(2)));
     click(cx, "tile 4", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.shown_value(Param::Intensity)), Some(0.6), "cue 2's back light");
+    assert_eq!(view.read_with(cx, |c, _| c.shown_value(Param::INTENSITY)), Some(0.6), "cue 2's back light");
     // What is set goes into cue 2; nothing changes on stage.
     cx.simulate_keystrokes("3 0 enter");
     click(cx, "tile 11", Modifiers::none());
     click(cx, "swatch Red", Modifiers::none());
     view.read_with(cx, |c, _| {
-        assert_eq!(c.show.cues[1].moves[&4][&Param::Intensity], 0.3);
-        assert_eq!(c.show.cues[1].moves[&11][&Param::Red], 1.0);
+        assert_eq!(c.show.cues[1].moves[&4][&Param::INTENSITY], 0.3);
+        assert_eq!(c.show.cues[1].moves[&11][&Param::RED], 1.0);
         assert!(c.engine.programmer.is_empty());
         assert!(c.doc.dirty);
         assert_eq!(c.output.frame().universes, stage, "the stage is untouched");
         assert_eq!(c.engine.active(), Some(CueNumber::whole(1)));
     });
     // Cue 3 keeps its look: it held its own values already.
-    assert_eq!(view.read_with(cx, |c, _| engine::tracked(&c.show, Some(CueNumber::whole(3)))[&(4, Param::Intensity)]), 0.0);
+    assert_eq!(view.read_with(cx, |c, _| engine::tracked(&c.show, Some(CueNumber::whole(3)))[&(4, Param::INTENSITY)]), 0.0);
     // Another cue opened while blind is edited blind too.
     click(cx, "cue 3", Modifiers::none());
     assert_eq!(view.read_with(cx, |c, _| c.blind_cue()), Some(CueNumber::whole(3)));
@@ -111,7 +111,7 @@ fn a_cue_is_edited_blind_without_playing_it(cx: &mut gpui::TestAppContext) {
     assert_eq!(view.read_with(cx, |c, _| c.show.cues.len()), 3);
     // Done: back to the stage.
     cx.simulate_keystrokes("secondary-b");
-    assert_eq!(view.read_with(cx, |c, _| (c.blind, c.shown_value(Param::Intensity))), (false, Some(0.5)), "wash 1 on stage in cue 1");
+    assert_eq!(view.read_with(cx, |c, _| (c.blind, c.shown_value(Param::INTENSITY))), (false, Some(0.5)), "wash 1 on stage in cue 1");
     // Blind needs a cue open.
     view.update(cx, |c, cx| {
         c.cue_selected = None;

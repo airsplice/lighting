@@ -1,142 +1,245 @@
-//! What a fixture can do, and how a value is typed and shown.
+//! What a fixture can be set to: a parameter is one of its type's controls,
+//! by name ("Dimmer", "Red", "Gobo wheel"), and how its values are typed and
+//! shown follows from that control.
 
-use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::Mutex;
 
-/// What a fixture can do. Every value is a fraction, 0 to 1.
-// Names in files are snake_case, as in the rest of an .airsplice file; the
-// aliases read shows kept before the first release.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Param {
-    #[serde(alias = "Intensity")]
-    Intensity,
-    #[serde(alias = "Red")]
-    Red,
-    #[serde(alias = "Green")]
-    Green,
-    #[serde(alias = "Blue")]
-    Blue,
-    #[serde(alias = "White")]
-    White,
-    #[serde(alias = "Pan")]
-    Pan,
-    #[serde(alias = "Tilt")]
-    Tilt,
-    /// The AirSplice Player's playlist entry (1 to 255; 0 none).
-    #[serde(alias = "Clip")]
-    Clip,
-    /// The AirSplice Player's play mode, in ranges.
-    #[serde(alias = "Control")]
-    Control,
-    #[serde(alias = "Volume")]
-    Volume,
-}
+use airsplice_fixture::{Attribute, Control};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// A parameter: a control's name. Copied freely; names are kept for the
+/// life of the program (there are only as many as fixture types use).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Param(&'static str);
+
+/// Names already kept, so each is kept once.
+static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 
 impl Param {
-    pub const ALL: [Param; 10] = [
-        Param::Intensity,
-        Param::Red,
-        Param::Green,
-        Param::Blue,
-        Param::White,
-        Param::Pan,
-        Param::Tilt,
-        Param::Clip,
-        Param::Control,
-        Param::Volume,
-    ];
+    /// Intensity on a fixture with no dimmer of its own: an LED dimmed by
+    /// scaling its colors, so it still has a fader. Also the built-in
+    /// types' dimmer.
+    pub const INTENSITY: Param = Param("Intensity");
+    pub const RED: Param = Param("Red");
+    pub const GREEN: Param = Param("Green");
+    pub const BLUE: Param = Param("Blue");
+    pub const WHITE: Param = Param("White");
+    pub const PAN: Param = Param("Pan");
+    pub const TILT: Param = Param("Tilt");
+    pub const CLIP: Param = Param("Clip");
+    pub const CONTROL: Param = Param("Control");
+    pub const VOLUME: Param = Param("Volume");
+    /// Sorts before every other, to find a channel's first parameter.
+    pub const FIRST: Param = Param("");
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Param::Intensity => "Intensity",
-            Param::Red => "Red",
-            Param::Green => "Green",
-            Param::Blue => "Blue",
-            Param::White => "White",
-            Param::Pan => "Pan",
-            Param::Tilt => "Tilt",
-            Param::Clip => "Clip",
-            Param::Control => "Control",
-            Param::Volume => "Volume",
+    pub fn named(name: &str) -> Param {
+        let mut names = NAMES.lock().unwrap();
+        let names = names.get_or_insert_with(HashSet::new);
+        match names.get(name) {
+            Some(n) => Param(n),
+            None => {
+                let n: &'static str = Box::leak(name.to_string().into_boxed_str());
+                names.insert(n);
+                Param(n)
+            }
         }
+    }
+
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for Param {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Bare, as the enum it replaced printed: field ids are made from it.
+        f.write_str(self.0)
+    }
+}
+
+impl Serialize for Param {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Param {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Ok(Param::named(&name))
+    }
+}
+
+/// A named part of a parameter's travel, such as "Loop" on the player's
+/// control channel, in its control's steps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Range {
+    pub label: String,
+    pub low: u32,
+    pub high: u32,
+    /// The control's highest step.
+    pub steps: u32,
+}
+
+impl Range {
+    /// The value a button for the range sets: its middle, so it lands well
+    /// inside the range on any receiver.
+    pub fn value(&self) -> f32 {
+        ((self.low as u64 + self.high as u64) / 2) as f32 / self.steps as f32
+    }
+
+    pub fn contains(&self, value: f32) -> bool {
+        let step = (value.clamp(0.0, 1.0) * self.steps as f32).round() as u32;
+        (self.low..=self.high).contains(&step)
+    }
+}
+
+/// How a parameter behaves, from its control (or, for a fixture dimmed by
+/// its colors, the intensity it is given).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info {
+    pub param: Param,
+    pub attribute: Attribute,
+    /// Its highest step: 255 for an 8-bit channel.
+    pub steps: u32,
+    pub ranges: Vec<Range>,
+    /// With nothing set.
+    pub home: f32,
+}
+
+impl Info {
+    /// The intensity of a fixture dimmed by scaling its colors.
+    pub fn virtual_intensity() -> Info {
+        Info { param: Param::INTENSITY, attribute: Attribute::Intensity, steps: 255, ranges: Vec::new(), home: 0.0 }
+    }
+
+    pub fn of(control: &Control) -> Info {
+        let steps = control.steps();
+        let ranges = control.ranges.iter().map(|r| Range { label: r.label.clone(), low: r.from, high: r.to, steps }).collect();
+        Info { param: Param::named(&control.name), attribute: control.attribute, steps, ranges, home: home(control) }
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.param.name()
     }
 
     /// Jumps to its new value at the start of a fade instead of fading: a
-    /// clip number or a mode has no in-between, so desks snap them.
-    pub fn snaps(self) -> bool {
-        matches!(self, Param::Clip | Param::Control)
+    /// clip, a wheel slot or a mode has no in-between, so desks snap them.
+    pub fn snaps(&self) -> bool {
+        snaps(self.attribute)
     }
 
-    /// Shown and set as a DMX level (0 to 255) rather than a percentage.
-    pub fn is_level(self) -> bool {
-        matches!(self, Param::Clip | Param::Control)
+    /// Shown and set as a level (0 to 255 for an 8-bit channel) rather
+    /// than a percentage: a clip number, or anything with named ranges.
+    pub fn is_level(&self) -> bool {
+        matches!(self.attribute, Attribute::Clip | Attribute::MediaControl) || !self.ranges.is_empty()
     }
 
-    pub fn is_color(self) -> bool {
-        matches!(self, Param::Red | Param::Green | Param::Blue | Param::White)
-    }
-
-    /// The value with nothing set: dark, colors at full (so raising
-    /// intensity gives white), movers pointing straight, full volume.
-    pub fn home(self) -> f32 {
-        match self {
-            Param::Intensity | Param::Clip | Param::Control => 0.0,
-            Param::Pan | Param::Tilt => 0.5,
-            Param::Red | Param::Green | Param::Blue | Param::White | Param::Volume => 1.0,
-        }
+    /// A light-emitting color, which the color picker sets.
+    pub fn is_color(&self) -> bool {
+        is_emitter(self.attribute)
     }
 
     /// The value as typed into the programmer: "75" (percent, with a
     /// decimal when it has one, as a 16-bit pan can), or a level "92".
-    pub fn typed(self, value: f32) -> String {
+    pub fn typed(&self, value: f32) -> String {
         if self.is_level() {
-            return format!("{}", (value * 255.0).round() as u8);
+            return format!("{}", (value * self.steps as f32).round() as u32);
         }
         let pct = value * 100.0;
         if (pct - pct.round()).abs() < 0.05 { format!("{}", pct.round() as u32) } else { format!("{pct:.1}") }
     }
 
-    /// A typed value: a level 0 to 255, or a percentage 0 to 100 ("75",
-    /// "75%", "33.5", "full").
-    pub fn parse_typed(self, text: &str) -> Option<f32> {
+    /// A typed value: a level 0 to its steps, or a percentage 0 to 100
+    /// ("75", "75%", "33.5", "full").
+    pub fn parse_typed(&self, text: &str) -> Option<f32> {
         let t = text.trim().trim_end_matches('%').trim().to_ascii_lowercase();
         if !self.is_level() && (t == "full" || t == "fl") {
             return Some(1.0);
         }
         let n: f32 = t.parse().ok().filter(|n: &f32| n.is_finite())?;
-        let max = if self.is_level() { 255.0 } else { 100.0 };
-        (0.0..=max).contains(&n).then(|| if self.is_level() { n.round() / 255.0 } else { n / 100.0 })
+        let max = if self.is_level() { self.steps as f32 } else { 100.0 };
+        (0.0..=max).contains(&n).then(|| if self.is_level() { n.round() / self.steps as f32 } else { n / 100.0 })
     }
 
     /// What `parse_typed` takes, for the status bar.
-    pub fn typed_range(self) -> String {
-        if self.is_level() { format!("{}: a level, 0 to 255", self.label()) } else { format!("{}: a percentage, 0 to 100", self.label()) }
+    pub fn typed_range(&self) -> String {
+        if self.is_level() { format!("{}: a level, 0 to {}", self.label(), self.steps) } else { format!("{}: a percentage, 0 to 100", self.label()) }
     }
 
     /// The value as the console shows it: "75%", or a level such as "3".
-    pub fn format(self, value: f32) -> String {
-        if self.is_level() { format!("{}", (value * 255.0).round() as u8) } else { format!("{}%", (value * 100.0).round() as u8) }
+    pub fn format(&self, value: f32) -> String {
+        if self.is_level() { format!("{}", (value * self.steps as f32).round() as u32) } else { format!("{}%", (value * 100.0).round() as u32) }
     }
+
+    /// The named range a value falls in.
+    pub fn range_of(&self, value: f32) -> Option<&Range> {
+        self.ranges.iter().find(|r| r.contains(value))
+    }
+}
+
+/// A control's value with nothing set: dark, colors full (so raising
+/// intensity gives white) and movers pointing straight, unless its type
+/// gives it a default.
+pub fn home(control: &Control) -> f32 {
+    match control.attribute {
+        Attribute::Red | Attribute::Green | Attribute::Blue | Attribute::White if control.default == 0 => 1.0,
+        Attribute::Pan | Attribute::Tilt if control.default == 0 => 0.5,
+        _ => control.default_level() as f32,
+    }
+}
+
+/// Whether a parameter doing `a` jumps to its new value rather than fading.
+pub fn snaps(a: Attribute) -> bool {
+    matches!(a, Attribute::Clip | Attribute::MediaControl | Attribute::ColorWheel | Attribute::ColorMacro | Attribute::Gobo | Attribute::Prism | Attribute::Effect | Attribute::Maintenance)
+}
+
+/// Colors a fixture makes light in, which a dimmer-less fixture's
+/// intensity scales.
+pub fn is_emitter(a: Attribute) -> bool {
+    matches!(a, Attribute::Red | Attribute::Green | Attribute::Blue | Attribute::White | Attribute::WarmWhite | Attribute::Amber | Attribute::Lime | Attribute::Uv)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airsplice_fixture::Range as Span;
 
     #[test]
     fn values_are_typed_as_percentages_or_levels() {
-        assert_eq!(Param::Intensity.parse_typed("50"), Some(0.5));
-        assert_eq!(Param::Intensity.parse_typed(" 75% "), Some(0.75));
-        assert_eq!(Param::Intensity.parse_typed("Full"), Some(1.0));
-        assert_eq!(Param::Pan.parse_typed("33.5"), Some(0.335));
-        assert_eq!(Param::Intensity.parse_typed("101"), None);
-        assert_eq!(Param::Intensity.parse_typed("-1"), None);
-        assert_eq!(Param::Intensity.parse_typed("NaN"), None);
-        assert_eq!(Param::Clip.parse_typed("9"), Some(9.0 / 255.0));
-        assert_eq!(Param::Clip.parse_typed("256"), None);
-        assert_eq!(Param::Clip.parse_typed("full"), None, "a clip number is not a level of light");
-        assert_eq!(Param::Pan.typed(0.335), "33.5");
-        assert_eq!(Param::Intensity.typed(0.5), "50");
-        assert_eq!(Param::Control.typed(92.0 / 255.0), "92");
+        let dimmer = Info::of(&Control::dmx("Dimmer", Attribute::Intensity, vec![1]));
+        assert_eq!(dimmer.parse_typed("50"), Some(0.5));
+        assert_eq!(dimmer.parse_typed(" 75% "), Some(0.75));
+        assert_eq!(dimmer.parse_typed("Full"), Some(1.0));
+        assert_eq!(dimmer.parse_typed("101"), None);
+        assert_eq!(dimmer.parse_typed("-1"), None);
+        assert_eq!(dimmer.parse_typed("NaN"), None);
+        let pan = Info::of(&Control::dmx("Pan", Attribute::Pan, vec![1, 2]));
+        assert_eq!((pan.parse_typed("33.5"), pan.typed(0.335), pan.home), (Some(0.335), "33.5".into(), 0.5));
+        let clip = Info::of(&Control::dmx("Clip", Attribute::Clip, vec![1]));
+        assert_eq!(clip.parse_typed("9"), Some(9.0 / 255.0));
+        assert_eq!(clip.parse_typed("256"), None);
+        assert_eq!(clip.parse_typed("full"), None, "a clip number is not a level of light");
+        assert!(clip.snaps() && !dimmer.snaps());
+        let mut gobo = Control::dmx("Gobo", Attribute::Gobo, vec![1, 2]);
+        gobo.ranges = vec![Span { from: 0, to: 32767, label: "Open".into() }, Span { from: 32768, to: 65535, label: "Stars".into() }];
+        let gobo = Info::of(&gobo);
+        assert!(gobo.is_level(), "named ranges are set as levels");
+        assert_eq!((gobo.format(1.0), gobo.range_of(0.9).unwrap().label.as_str()), ("65535".into(), "Stars"));
+        let r = &gobo.ranges[1];
+        assert!(r.contains(r.value()), "a range's button lands inside it");
+        assert_eq!(Info::of(&Control::dmx("Red", Attribute::Red, vec![1])).home, 1.0, "colors home at full");
+    }
+
+    #[test]
+    fn names_are_kept_once_and_compare_by_text() {
+        let a = Param::named("Gobo wheel");
+        let b = Param::named(&String::from("Gobo wheel"));
+        assert_eq!(a, b);
+        assert!(std::ptr::eq(a.name(), b.name()));
+        assert_eq!(Param::named("Intensity"), Param::INTENSITY);
+        assert_eq!(serde_json::to_string(&a).unwrap(), r#""Gobo wheel""#);
+        assert_eq!(serde_json::from_str::<Param>(r#""Red""#).unwrap(), Param::RED);
     }
 }

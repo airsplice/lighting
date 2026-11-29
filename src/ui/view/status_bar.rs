@@ -9,6 +9,7 @@ impl Console {
         let dmx = match self.output.dmx_error() {
             Some(e) => (e, true),
             None if universes.is_empty() => (format!("{}: nothing patched", out.protocol.label()), false),
+            None if out.protocol.is_usb() => (format!("{}, universe {}", out.protocol.label(), out.usb_universe), false),
             None => {
                 let to = if out.dmx_host.trim().is_empty() {
                     if out.protocol == Protocol::ArtNet { "broadcast".to_string() } else { "multicast".to_string() }
@@ -33,6 +34,8 @@ impl Console {
             .text_xs()
             .child(div().flex().items_center().gap(px(6.)).child(icon(Icon::Remote, px(12.), if dmx.1 { Theme::error() } else { Theme::text_muted() })).child(item(dmx.0, dmx.1)))
             .child(item(format!("OSC {}:{}", out.osc_host, out.osc_port), false))
+            // An OSC or MIDI fixture not reached.
+            .children(self.output.fixture_problems().into_iter().next().map(|(to, e)| item(format!("{to}: {e}"), true)))
             .child(match self.output.midi_status() {
                 Ok(_) => item(format!("MSC device {}", if out.msc_device == 127 { "all".to_string() } else { out.msc_device.to_string() }), false),
                 Err(e) => item(e, false),

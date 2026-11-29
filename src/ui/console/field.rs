@@ -3,6 +3,26 @@
 
 use crate::show::Param;
 
+/// The fixture editor's fields: the type's, the mode's, a control's (by
+/// its place in the mode) and a range's (control, range).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditorField {
+    Manufacturer,
+    Model,
+    ModeName,
+    ControlName(usize),
+    /// A DMX control's first channel.
+    ControlChannel(usize),
+    ControlDefault(usize),
+    OscPath(usize),
+    OscMin(usize),
+    OscMax(usize),
+    MidiNumber(usize),
+    RangeFrom(usize, usize),
+    RangeTo(usize, usize),
+    RangeLabel(usize, usize),
+}
+
 /// Something that can be typed into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
@@ -15,11 +35,22 @@ pub enum Field {
     FixtureName(u32),
     FixtureUniverse(u32),
     FixtureAddress(u32),
+    FixtureHost(u32),
+    FixturePort(u32),
+    FixtureMidiChannel(u32),
+    /// The library search in the patch.
+    AddSearch,
     AddCount,
     AddChannel,
     AddUniverse,
     AddAddress,
+    AddHost,
+    AddPort,
+    AddMidiChannel,
     DmxHost,
+    UsbUniverse,
+    /// A field of the fixture type being edited.
+    Editor(EditorField),
     OscHost,
     OscPort,
     MscDevice,
@@ -122,12 +153,12 @@ mod tests {
 
     #[test]
     fn a_programmer_value_is_replaced_by_what_is_typed() {
-        let mut e = Editing::new(Field::Param(Param::Intensity), "75".into());
+        let mut e = Editing::new(Field::Param(Param::INTENSITY), "75".into());
         assert!(e.fresh);
         typing(&mut e, "40");
         assert_eq!(e.text, "40");
         // Backspace on a selected value clears it.
-        let mut e = Editing::new(Field::Param(Param::Pan), "50".into());
+        let mut e = Editing::new(Field::Param(Param::PAN), "50".into());
         assert_eq!(e.key("backspace", false, None), Typed::Edited);
         assert_eq!(e.text, "");
     }
@@ -145,7 +176,7 @@ mod tests {
 
     #[test]
     fn enter_tab_and_escape_end_typing() {
-        let mut e = Editing::typed(Field::Param(Param::Intensity), "5");
+        let mut e = Editing::typed(Field::Param(Param::INTENSITY), "5");
         assert_eq!(e.key("enter", false, None), Typed::Commit);
         assert_eq!(e.key("tab", true, None), Typed::Next { back: true });
         assert_eq!(e.key("escape", false, None), Typed::Cancel);

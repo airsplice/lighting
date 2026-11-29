@@ -1,161 +1,264 @@
-//! The fixture library: each kind's DMX channels, in order from its
-//! address, and the named ranges of channels that have them.
+//! The fixture library: the console's own types (and the kinds shows saved
+//! before there was a library refer to), the Open Fixture Library that
+//! ships with it, and types made in the fixture editor or imported from
+//! GDTF files on this computer, kept one JSON file each in the fixtures
+//! folder beside the working show.
 
-use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
-use super::Param;
+use airsplice_fixture::{Attribute, Control, FixtureType, Mode, Protocol, Range, gdtf, library};
 
-/// One DMX channel of a fixture: the parameter it carries, and whether it
-/// is the fine (low) byte of a 16-bit one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Slot {
-    pub param: Param,
-    pub fine: bool,
+/// The console's own types' keys start with this.
+pub const OWN_PREFIX: &str = "airsplice/";
+
+/// airsplice-player's DMX personality, with control, intensity and volume
+/// switched on and a one-channel clip select.
+pub const PLAYER: &str = "airsplice/player";
+
+fn dmx_type(key: &str, manufacturer: &str, model: &str, controls: Vec<Control>) -> FixtureType {
+    let n = controls.iter().filter_map(|c| match &c.address {
+        airsplice_fixture::Address::Dmx(ch) => ch.iter().max().copied(),
+        _ => None,
+    });
+    let channels = n.max().unwrap_or(1);
+    FixtureType {
+        key: key.into(),
+        manufacturer: manufacturer.into(),
+        model: model.into(),
+        modes: vec![Mode { name: format!("{channels} {}", if channels == 1 { "channel" } else { "channels" }), protocol: Protocol::Dmx, controls }],
+    }
 }
 
-const fn coarse(param: Param) -> Slot {
-    Slot { param, fine: false }
+fn full(mut c: Control) -> Control {
+    c.default = c.steps();
+    c
 }
 
-const fn fine(param: Param) -> Slot {
-    Slot { param, fine: true }
+/// The console's own types: simple dimmers and LEDs, a moving head, and
+/// airsplice-player.
+pub fn builtin() -> Vec<FixtureType> {
+    use Attribute::*;
+    let rgb = || vec![Control::dmx("Red", Red, vec![1]), Control::dmx("Green", Green, vec![2]), Control::dmx("Blue", Blue, vec![3])];
+    let mut control = Control::dmx("Control", MediaControl, vec![2]);
+    // airsplice-player's control ranges, as its settings list them.
+    control.ranges = [("Playlist", 0, 9), ("Once, hold", 10, 49), ("Loop", 50, 89), ("Once, black", 90, 129), ("Pause", 130, 169), ("Stop", 170, 209)]
+        .into_iter()
+        .map(|(label, from, to)| Range { from, to, label: label.into() })
+        .collect();
+    vec![
+        dmx_type("airsplice/dimmer", "", "Dimmer", vec![Control::dmx("Intensity", Intensity, vec![1])]),
+        dmx_type("airsplice/rgb", "", "RGB LED", rgb()),
+        dmx_type(
+            "airsplice/rgb-dimmer",
+            "",
+            "RGB LED with dimmer",
+            vec![Control::dmx("Intensity", Intensity, vec![1]), Control::dmx("Red", Red, vec![2]), Control::dmx("Green", Green, vec![3]), Control::dmx("Blue", Blue, vec![4])],
+        ),
+        dmx_type("airsplice/rgbw", "", "RGBW LED", {
+            let mut c = rgb();
+            c.push(Control::dmx("White", White, vec![4]));
+            c
+        }),
+        dmx_type(
+            "airsplice/moving-head",
+            "",
+            "Moving head",
+            vec![
+                Control::dmx("Pan", Pan, vec![1, 2]),
+                Control::dmx("Tilt", Tilt, vec![3, 4]),
+                Control::dmx("Intensity", Intensity, vec![5]),
+                Control::dmx("Red", Red, vec![6]),
+                Control::dmx("Green", Green, vec![7]),
+                Control::dmx("Blue", Blue, vec![8]),
+            ],
+        ),
+        dmx_type(PLAYER, "AirSplice", "Player", vec![Control::dmx("Clip", Clip, vec![1]), control, Control::dmx("Intensity", Intensity, vec![3]), full(Control::dmx("Volume", Volume, vec![4]))]),
+    ]
 }
 
-/// The fixture library.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FixtureKind {
-    #[serde(alias = "Dimmer")]
-    Dimmer,
-    #[serde(alias = "Rgb")]
-    Rgb,
-    #[serde(alias = "RgbDimmer")]
-    RgbDimmer,
-    #[serde(alias = "Rgbw")]
-    Rgbw,
-    #[serde(alias = "MovingHead")]
-    MovingHead,
-    /// airsplice-player's DMX personality, with control, intensity and
-    /// volume switched on and a one-channel clip select.
-    #[serde(alias = "Player")]
-    Player,
+/// The type a kind in a show saved before there was a library is.
+pub fn legacy_kind(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "dimmer" | "Dimmer" => "airsplice/dimmer",
+        "rgb" | "Rgb" => "airsplice/rgb",
+        "rgb_dimmer" | "RgbDimmer" => "airsplice/rgb-dimmer",
+        "rgbw" | "Rgbw" => "airsplice/rgbw",
+        "moving_head" | "MovingHead" => "airsplice/moving-head",
+        "player" | "Player" => PLAYER,
+        _ => return None,
+    })
 }
 
-impl FixtureKind {
-    pub const ALL: [FixtureKind; 6] =
-        [FixtureKind::Dimmer, FixtureKind::Rgb, FixtureKind::RgbDimmer, FixtureKind::Rgbw, FixtureKind::MovingHead, FixtureKind::Player];
+/// The name new fixtures of a type get, before their number.
+pub fn default_name(t: &FixtureType) -> String {
+    match t.key.as_str() {
+        "airsplice/rgb" | "airsplice/rgb-dimmer" | "airsplice/rgbw" => "Wash".into(),
+        "airsplice/moving-head" => "Spot".into(),
+        _ => t.model.clone(),
+    }
+}
 
-    pub fn label(self) -> &'static str {
-        match self {
-            FixtureKind::Dimmer => "Dimmer",
-            FixtureKind::Rgb => "RGB LED",
-            FixtureKind::RgbDimmer => "RGB LED with dimmer",
-            FixtureKind::Rgbw => "RGBW LED",
-            FixtureKind::MovingHead => "Moving head",
-            FixtureKind::Player => "AirSplice Player",
+/// What to know before patching one, if anything.
+pub fn note(t: &FixtureType) -> Option<&'static str> {
+    (t.key == PLAYER).then_some("In the player's DMX settings, switch on Control, Intensity and Volume, with a one-channel clip select.")
+}
+
+/// Where a type comes from, as the library shows it.
+pub fn source_label(key: &str) -> &'static str {
+    if key.starts_with(OWN_PREFIX) {
+        "Built in"
+    } else if key.starts_with("ofl/") {
+        "OFL"
+    } else if key.starts_with("gdtf/") {
+        "GDTF"
+    } else {
+        "Made here"
+    }
+}
+
+/// A search result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub key: String,
+    pub title: String,
+}
+
+/// The most search results shown.
+pub const MAX_RESULTS: usize = 200;
+
+#[derive(Default)]
+pub struct Library {
+    builtin: Vec<FixtureType>,
+    /// Loaded the first time it is searched.
+    ofl: Option<Vec<FixtureType>>,
+    /// Made or imported here, sorted by title.
+    own: Vec<FixtureType>,
+    dir: Option<PathBuf>,
+}
+
+impl Library {
+    /// The types kept in `dir`; none, and nothing saved, without one.
+    pub fn new(dir: Option<PathBuf>) -> Self {
+        let mut own = Vec::new();
+        if let Some(entries) = dir.as_deref().and_then(|d| std::fs::read_dir(d).ok()) {
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.extension().is_some_and(|x| x == "json")
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    match serde_json::from_slice::<FixtureType>(&bytes) {
+                        Ok(t) => own.push(t),
+                        Err(err) => log::warn!("ignoring fixture type {}: {err}", path.display()),
+                    }
+                }
+            }
+        }
+        let mut lib = Library { builtin: builtin(), ofl: None, own, dir };
+        lib.sort();
+        lib
+    }
+
+    fn sort(&mut self) {
+        self.own.sort_by_key(|t| t.title().to_lowercase());
+    }
+
+    fn ofl(&mut self) -> &[FixtureType] {
+        self.ofl.get_or_insert_with(library::ofl)
+    }
+
+    /// Types whose title has every word of `query` (all of them when it is
+    /// empty): the console's own first, then this computer's, then the
+    /// Open Fixture Library's; titles starting with the query before the
+    /// rest.
+    pub fn search(&mut self, query: &str) -> Vec<Found> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if self.ofl.is_none() {
+            self.ofl = Some(library::ofl());
+        }
+        let ofl = self.ofl.as_deref().unwrap_or_default();
+        let first = words.first().cloned().unwrap_or_default();
+        let mut found: Vec<(bool, usize, Found)> = self
+            .builtin
+            .iter()
+            .chain(&self.own)
+            .chain(ofl)
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let title = t.title();
+                let lower = title.to_lowercase();
+                words.iter().all(|w| lower.contains(w.as_str())).then(|| {
+                    let starts = lower.split_whitespace().any(|word| word.starts_with(&first));
+                    (!starts, i, Found { key: t.key.clone(), title })
+                })
+            })
+            .collect();
+        found.sort_by_key(|(later, i, _)| (*later, *i));
+        found.into_iter().take(MAX_RESULTS).map(|(_, _, f)| f).collect()
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<FixtureType> {
+        if let Some(t) = self.builtin.iter().chain(&self.own).find(|t| t.key == key) {
+            return Some(t.clone());
+        }
+        self.ofl().iter().find(|t| t.key == key).cloned()
+    }
+
+    /// Made or imported here (so it can be edited in place and deleted).
+    pub fn is_own(&self, key: &str) -> bool {
+        self.own.iter().any(|t| t.key == key)
+    }
+
+    /// Keep `t` (replacing one with its key) and write it to the folder.
+    pub fn save(&mut self, t: FixtureType) -> Result<(), String> {
+        if let Some(dir) = &self.dir {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = dir.join(file_name(&t.key));
+            let json = serde_json::to_vec_pretty(&t).map_err(|e| e.to_string())?;
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        match self.own.iter_mut().find(|o| o.key == t.key) {
+            Some(o) => *o = t,
+            None => self.own.push(t),
+        }
+        self.sort();
+        Ok(())
+    }
+
+    pub fn delete(&mut self, key: &str) {
+        self.own.retain(|t| t.key != key);
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_file(dir.join(file_name(key)));
         }
     }
 
-    /// The name new fixtures of this kind get, before their number.
-    pub fn default_name(self) -> &'static str {
-        match self {
-            FixtureKind::Dimmer => "Dimmer",
-            FixtureKind::Rgb | FixtureKind::RgbDimmer | FixtureKind::Rgbw => "Wash",
-            FixtureKind::MovingHead => "Spot",
-            FixtureKind::Player => "Player",
+    /// Convert a GDTF file and keep it: its key, and what of it could not
+    /// be used.
+    pub fn import_gdtf(&mut self, path: &Path) -> Result<(String, Vec<String>), String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("fixture.gdtf");
+        let (t, dropped) = gdtf::convert(name, &bytes)?;
+        let key = t.key.clone();
+        self.save(t)?;
+        Ok((key, dropped))
+    }
+
+    /// A key for a new type made here, not used by any other.
+    pub fn new_key(&self) -> String {
+        loop {
+            let n: u64 = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), std::time::SystemTime::now());
+            let key = format!("own/{:08x}", n as u32);
+            if !self.own.iter().any(|t| t.key == key) {
+                return key;
+            }
         }
-    }
-
-    /// Its DMX channels in order from its address.
-    pub fn slots(self) -> &'static [Slot] {
-        use Param::*;
-        const DIMMER: &[Slot] = &[coarse(Intensity)];
-        const RGB: &[Slot] = &[coarse(Red), coarse(Green), coarse(Blue)];
-        const RGB_DIMMER: &[Slot] = &[coarse(Intensity), coarse(Red), coarse(Green), coarse(Blue)];
-        const RGBW: &[Slot] = &[coarse(Red), coarse(Green), coarse(Blue), coarse(White)];
-        const MOVING_HEAD: &[Slot] = &[coarse(Pan), fine(Pan), coarse(Tilt), fine(Tilt), coarse(Intensity), coarse(Red), coarse(Green), coarse(Blue)];
-        const PLAYER: &[Slot] = &[coarse(Clip), coarse(Control), coarse(Intensity), coarse(Volume)];
-        match self {
-            FixtureKind::Dimmer => DIMMER,
-            FixtureKind::Rgb => RGB,
-            FixtureKind::RgbDimmer => RGB_DIMMER,
-            FixtureKind::Rgbw => RGBW,
-            FixtureKind::MovingHead => MOVING_HEAD,
-            FixtureKind::Player => PLAYER,
-        }
-    }
-
-    pub fn footprint(self) -> u16 {
-        self.slots().len() as u16
-    }
-
-    /// Intensity without a channel of its own: an LED with no dimmer
-    /// channel is dimmed by scaling its colors, so it still has a fader.
-    pub fn virtual_intensity(self) -> bool {
-        !self.slots().iter().any(|s| s.param == Param::Intensity)
-    }
-
-    /// The parameters it can be set to, in the order the console shows them.
-    pub fn params(self) -> Vec<Param> {
-        Param::ALL
-            .into_iter()
-            .filter(|p| (*p == Param::Intensity && self.virtual_intensity()) || self.slots().iter().any(|s| s.param == *p))
-            .collect()
-    }
-
-    /// What to know before patching one, if anything.
-    pub fn note(self) -> Option<&'static str> {
-        match self {
-            FixtureKind::Player => Some("In the player's DMX settings, switch on Control, Intensity and Volume, with a one-channel clip select."),
-            _ => None,
-        }
-    }
-
-    pub fn has_color(self) -> bool {
-        self.slots().iter().any(|s| s.param.is_color())
-    }
-
-    /// Named ranges of a parameter, from the fixture's manual: the console
-    /// shows a button for each instead of a slider. Empty when a parameter
-    /// is a plain level.
-    pub fn ranges(self, param: Param) -> &'static [Range] {
-        // airsplice-player's control channel.
-        const PLAYER_CONTROL: &[Range] = &[
-            Range { label: "Playlist", low: 0, high: 9 },
-            Range { label: "Once, hold", low: 10, high: 49 },
-            Range { label: "Loop", low: 50, high: 89 },
-            Range { label: "Once, black", low: 90, high: 129 },
-            Range { label: "Pause", low: 130, high: 169 },
-            Range { label: "Stop", low: 170, high: 209 },
-        ];
-        match (self, param) {
-            (FixtureKind::Player, Param::Control) => PLAYER_CONTROL,
-            _ => &[],
-        }
-    }
-
-    /// The named range a value falls in, if the parameter has ranges.
-    pub fn range_of(self, param: Param, value: f32) -> Option<&'static Range> {
-        let level = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-        self.ranges(param).iter().find(|r| (r.low..=r.high).contains(&level))
     }
 }
 
-/// A span of DMX levels that does one thing, such as "Loop" on a media
-/// player's control channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Range {
-    pub label: &'static str,
-    pub low: u8,
-    pub high: u8,
-}
-
-impl Range {
-    /// The value a button for the range sets: its middle, so it lands well
-    /// inside the range on any receiver.
-    pub fn value(&self) -> f32 {
-        ((self.low as u16 + self.high as u16) / 2) as f32 / 255.0
-    }
+/// A key as a file name: `own/1a2b3c4d` as `own-1a2b3c4d.json`.
+fn file_name(key: &str) -> String {
+    let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@') { c } else { '-' }).collect();
+    format!("{safe}.json")
 }
 
 #[cfg(test)]
@@ -163,27 +266,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_player_control_buttons_land_inside_the_players_ranges() {
-        let ranges = FixtureKind::Player.ranges(Param::Control);
-        // airsplice-player's control ranges, as its settings list them.
-        let player = [(0, 9), (10, 49), (50, 89), (90, 129), (130, 169), (170, 209)];
-        assert_eq!(ranges.iter().map(|r| (r.low, r.high)).collect::<Vec<_>>(), player);
-        for r in ranges {
-            let level = (r.value() * 255.0).round() as u8;
-            assert!((r.low..=r.high).contains(&level), "{}: {level}", r.label);
-            assert_eq!(FixtureKind::Player.range_of(Param::Control, r.value()), Some(r));
+    fn the_built_in_types_are_the_kinds_shows_used_to_have() {
+        let types = builtin();
+        let footprint = |key: &str| types.iter().find(|t| t.key == key).unwrap().modes[0].footprint();
+        assert_eq!(footprint("airsplice/moving-head"), 8);
+        assert_eq!(footprint("airsplice/rgbw"), 4);
+        assert!(types.iter().all(|t| t.problem().is_none()));
+        for kind in ["dimmer", "Rgb", "rgb_dimmer", "rgbw", "MovingHead", "player"] {
+            let key = legacy_kind(kind).unwrap();
+            assert!(types.iter().any(|t| t.key == key), "{kind}");
         }
-        assert_eq!(FixtureKind::Player.range_of(Param::Control, 1.0), None, "reserved");
-        assert!(FixtureKind::Player.ranges(Param::Clip).is_empty());
+        let player = types.iter().find(|t| t.key == PLAYER).unwrap();
+        let control = player.modes[0].control("Control").unwrap();
+        // airsplice-player's control ranges, as its settings list them.
+        let ranges: Vec<_> = control.ranges.iter().map(|r| (r.from, r.to)).collect();
+        assert_eq!(ranges, [(0, 9), (10, 49), (50, 89), (90, 129), (130, 169), (170, 209)]);
+        assert_eq!(player.modes[0].control("Volume").unwrap().default, 255, "full volume with nothing set");
     }
 
     #[test]
-    fn fixtures_have_the_channels_and_parameters_of_their_kind() {
-        assert_eq!(FixtureKind::MovingHead.footprint(), 8);
-        assert_eq!(FixtureKind::Rgb.params(), vec![Param::Intensity, Param::Red, Param::Green, Param::Blue]);
-        assert!(FixtureKind::Rgbw.virtual_intensity());
-        assert!(!FixtureKind::RgbDimmer.virtual_intensity());
-        assert_eq!(FixtureKind::Player.params(), vec![Param::Intensity, Param::Clip, Param::Control, Param::Volume]);
-        assert_eq!(FixtureKind::Dimmer.params(), vec![Param::Intensity]);
+    fn types_are_found_by_name_and_kept_here() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-fixtures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut lib = Library::new(Some(dir.clone()));
+        let found = lib.search("dimmer pack");
+        assert_eq!(found[0].key, "ofl/generic/4-channel-dimmer-pack");
+        assert_eq!(lib.search("")[0].key, "airsplice/dimmer", "the console's own first");
+        let mut t = lib.get("airsplice/dimmer").unwrap();
+        t.key = lib.new_key();
+        t.model = "Zebra".into();
+        lib.save(t.clone()).unwrap();
+        let mut again = Library::new(Some(dir.clone()));
+        assert!(again.is_own(&t.key));
+        assert_eq!(again.search("zebra")[0].key, t.key);
+        again.delete(&t.key);
+        assert!(!Library::new(Some(dir.clone())).is_own(&t.key));
+        assert_eq!((source_label("ofl/a/b"), source_label(PLAYER), source_label("own/1")), ("OFL", "Built in", "Made here"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

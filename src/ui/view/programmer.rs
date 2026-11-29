@@ -47,16 +47,17 @@ impl Console {
     /// Where the selected channels' `param` comes from, for its color.
     pub(super) fn param_color(&self, p: Param) -> Hsla {
         if self.blind_cue().is_some() {
-            let source = self.selected.iter().filter(|c| self.show.fixture(**c).is_some_and(|f| f.kind.params().contains(&p))).map(|c| self.source((*c, p))).next();
+            let source = self.selected.iter().find_map(|c| self.targets(*c, p).first().map(|t| self.source((*c, *t))));
             return source.filter(|s| *s != Source::Home).map_or(Theme::text(), source_color);
         }
-        if self.selected.iter().any(|c| self.engine.programmer.contains_key(&(*c, p))) { Theme::error() } else { Theme::text() }
+        if self.is_manual(p) { Theme::error() } else { Theme::text() }
     }
 
     /// A parameter's label and typed value, over its slider.
     pub(super) fn param_slider(&self, p: Param, cx: &mut Context<Self>) -> gpui::Div {
-        let value = self.shown_value(p).unwrap_or(p.home());
-        let manual = self.selected.iter().any(|c| self.engine.programmer.contains_key(&(*c, p)));
+        let info = self.info(p);
+        let value = self.shown_value(p).unwrap_or(info.home);
+        let manual = self.is_manual(p);
         let drag = Drag::Param(p);
         div()
             .flex()
@@ -68,11 +69,11 @@ impl Console {
                     .items_center()
                     .justify_between()
                     .text_xs()
-                    .child(div().text_color(Theme::text_muted()).child(p.label()))
-                    .child(self.value_el(Field::Param(p), p.format(value), self.param_color(p), 64., cx)),
+                    .child(div().text_color(Theme::text_muted()).child(p.name()))
+                    .child(self.value_el(Field::Param(p), info.format(value), self.param_color(p), 64., cx)),
             )
             .child(
-                slider(gpui::SharedString::from(format!("slider-{}", p.label())), value, self.slider_bounds(drag), if manual { Theme::error() } else { Theme::accent() })
+                slider(gpui::SharedString::from(format!("slider-{}", p.name())), value, self.slider_bounds(drag), if manual { Theme::error() } else { Theme::accent() })
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.start_drag(drag, e.position, e.modifiers.shift, cx);
@@ -81,14 +82,16 @@ impl Console {
     }
 
     /// A parameter with named ranges: a button for each, and its level.
-    pub(super) fn param_ranges(&self, p: Param, ranges: &'static [crate::show::Range], cx: &mut Context<Self>) -> gpui::Div {
-        let value = self.shown_value(p).unwrap_or(p.home());
-        let level = (value * 255.0).round() as u8;
-        let buttons = ranges.iter().enumerate().map(|(i, r)| {
-            let on = (r.low..=r.high).contains(&level);
+    pub(super) fn param_ranges(&self, p: Param, cx: &mut Context<Self>) -> gpui::Div {
+        let info = self.info(p);
+        let value = self.shown_value(p).unwrap_or(info.home);
+        let buttons = info.ranges.iter().enumerate().map(|(i, r)| {
+            let on = r.contains(value);
             let v = r.value();
-            pill(gpui::SharedString::from(format!("range-{}-{i}", p.label())), r.label, on)
-                .debug_selector(move || format!("range {}", r.label))
+            let label = r.label.clone();
+            let selector = format!("range {}", r.label);
+            pill(gpui::SharedString::from(format!("range-{}-{i}", p.name())), if label.is_empty() { format!("{}-{}", r.low, r.high) } else { label }, on)
+                .debug_selector(move || selector.clone())
                 .on_click(cx.listener(move |this, _, _, cx| this.set_param(p, v, cx)))
         }).collect::<Vec<_>>();
         div()
@@ -101,8 +104,8 @@ impl Console {
                     .items_center()
                     .justify_between()
                     .text_xs()
-                    .child(div().text_color(Theme::text_muted()).child(p.label()))
-                    .child(self.value_el(Field::Param(p), p.format(value), self.param_color(p), 64., cx)),
+                    .child(div().text_color(Theme::text_muted()).child(p.name()))
+                    .child(self.value_el(Field::Param(p), info.format(value), self.param_color(p), 64., cx)),
             )
             .child(div().flex().flex_wrap().gap(px(4.)).children(buttons))
     }
@@ -110,33 +113,40 @@ impl Console {
     pub(super) fn render_programmer(&self, cx: &mut Context<Self>) -> AnyElement {
         let params = self.selected_params();
         let manual = self.engine.programmer.len();
-        let has_color = self.selected.iter().filter_map(|c| self.show.fixture(*c)).any(|f| f.kind.has_color());
-        let has_position = params.contains(&Param::Pan) || params.contains(&Param::Tilt);
+        let has_color = self.selected.iter().any(|c| self.has_color(*c));
+        let has_position = params.contains(&Param::PAN) || params.contains(&Param::TILT);
         let target = self.update_target();
         let can_update = target.is_some() && manual > 0;
-        let ranges_of = |p: Param| self.selected.iter().filter_map(|c| self.show.fixture(*c)).map(|f| f.kind.ranges(p)).find(|r| !r.is_empty());
         let mut sections: Vec<AnyElement> = Vec::new();
+        // Color and position come after intensity, as on a desk; a fixture
+        // without intensity gets them first.
+        let mut placed = !params.contains(&Param::INTENSITY);
+        if placed {
+            if has_color {
+                sections.push(self.render_color(cx).into_any_element());
+            }
+            if has_position {
+                sections.push(self.render_pan_tilt(cx).into_any_element());
+            }
+        }
         for &p in &params {
-            if p.is_color() || p == Param::Pan || p == Param::Tilt {
+            if PICKER.contains(&p) || p == Param::PAN || p == Param::TILT {
                 continue;
             }
-            let el = match ranges_of(p) {
-                Some(r) => self.param_ranges(p, r, cx),
-                None => self.param_slider(p, cx),
-            };
-            let el = el.when(p == Param::Intensity, |el| {
+            let el = if self.info(p).ranges.is_empty() { self.param_slider(p, cx) } else { self.param_ranges(p, cx) };
+            let el = el.when(p == Param::INTENSITY, |el| {
                 el.child(
                     div()
                         .flex()
                         .gap(px(4.))
                         .child(button("int-out", "Out", None, Tone::Plain, true).on_click(cx.listener(|this, _, window, cx| this.out(&Out, window, cx))))
-                        .child(button("int-half", "50", None, Tone::Plain, true).on_click(cx.listener(|this, _, _, cx| this.set_param(Param::Intensity, 0.5, cx))))
+                        .child(button("int-half", "50", None, Tone::Plain, true).on_click(cx.listener(|this, _, _, cx| this.set_param(Param::INTENSITY, 0.5, cx))))
                         .child(button("int-full", "Full", None, Tone::Plain, true).on_click(cx.listener(|this, _, window, cx| this.full(&Full, window, cx)))),
                 )
             });
             sections.push(el.into_any_element());
-            // Color and position follow intensity, as on a desk.
-            if p == Param::Intensity {
+            if p == Param::INTENSITY && !placed {
+                placed = true;
                 if has_color {
                     sections.push(self.render_color(cx).into_any_element());
                 }

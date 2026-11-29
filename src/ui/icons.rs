@@ -25,6 +25,7 @@ pub enum Icon {
     Info,
     Trash,
     Move,
+    Refresh,
 }
 
 impl Icon {
@@ -51,6 +52,7 @@ impl Icon {
             Icon::Info => "info",
             Icon::Trash => "trash",
             Icon::Move => "move",
+            Icon::Refresh => "refresh",
         }
     }
 
@@ -76,10 +78,12 @@ impl Icon {
             Icon::Trash => r##"<path d="M4 7h16M10 7V4.5h4V7M6.5 7l1 13h9l1-13"/>"##,
             // Four ways to drag.
             Icon::Move => r##"<path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>"##,
+            // Two arrows chasing each other round.
+            Icon::Refresh => r##"<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8"/><path d="M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16"/><path d="M20 20.5V16h-4.5"/>"##,
         }
     }
 
-    const ALL: [Icon; 17] = [
+    const ALL: [Icon; 18] = [
         Icon::Play,
         Icon::SkipBack,
         Icon::Stop,
@@ -97,6 +101,7 @@ impl Icon {
         Icon::Info,
         Icon::Trash,
         Icon::Move,
+        Icon::Refresh,
     ];
 }
 

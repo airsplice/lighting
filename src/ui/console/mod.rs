@@ -40,7 +40,9 @@ use std::time::Instant;
 use gpui::{App, Context, FocusHandle, KeyBinding, KeyDownEvent, PathPromptOptions, Pixels, Point, PromptLevel, Task, Window, actions};
 
 pub use document::Document;
-pub use field::{Editing, Field, Typed};
+pub use field::{EditorField, Editing, Field, Typed};
+pub use patch::{AddForm, Menu, TypeEditor, mode_label};
+pub use programmer::{PICKER, SHARED};
 pub use pointer::{Drag, PadGrab, Pointer};
 pub use selection::ColorMode;
 
@@ -48,7 +50,9 @@ use super::color;
 use super::widgets::BoundsCell;
 use crate::engine::{self, Engine, Key, Look};
 use crate::output::{Frame, Output};
-use crate::show::{self, CueNumber, FixtureKind, MscFormat, Param, Protocol, Show};
+use crate::show::library::Library;
+use crate::show::{self, CueNumber, MscFormat, Param, Protocol, Show};
+use airsplice_fixture::Destination;
 
 actions!(
     console,
@@ -111,15 +115,6 @@ pub enum View {
     Patch,
 }
 
-/// The patch's "Add fixtures" form.
-pub struct AddForm {
-    pub kind: FixtureKind,
-    pub count: u32,
-    pub channel: u32,
-    pub universe: u16,
-    pub address: u16,
-}
-
 pub struct Console {
     pub(super) show: Show,
     pub(super) engine: Engine,
@@ -147,6 +142,15 @@ pub struct Console {
     pub(super) blind: bool,
     pub(super) settings_open: bool,
     pub(super) add: AddForm,
+    /// The fixture types to choose from.
+    pub(super) library: Library,
+    /// The fixture type being made or changed, shown in place of the patch.
+    pub(super) editor: Option<TypeEditor>,
+    /// A list of choices open over the window.
+    pub(super) menu: Option<Menu>,
+    /// Serial ports (USB DMX interfaces) and MIDI outputs, as last looked.
+    pub(super) serial_ports: Vec<crate::output::serial::PortInfo>,
+    pub(super) midi_ports: Vec<String>,
     /// A message for the status bar: what a cue sent, or what went wrong.
     pub(super) notice: Option<(String, bool)>,
     /// Playback was moving at the last tick, so the view is redrawn.
@@ -156,6 +160,7 @@ pub struct Console {
 
 impl Console {
     pub fn new(store: Option<PathBuf>, output: Output, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let library = Self::new_library(store.as_deref());
         let (doc, show) = Document::open(store);
         let focus = cx.focus_handle();
         window.focus(&focus);
@@ -186,12 +191,20 @@ impl Console {
             hue: 0.0,
             blind: false,
             settings_open: false,
-            add: AddForm { kind: FixtureKind::Dimmer, count: 1, channel: 1, universe: 1, address: 1 },
+            add: AddForm::default(),
+            library,
+            editor: None,
+            menu: None,
+            serial_ports: Vec::new(),
+            midi_ports: Vec::new(),
             notice: None,
             was_busy: false,
             _ticker: ticker,
         };
         let dirty = console.doc.dirty;
+        console.search_library("");
+        console.add.t = console.library.get("airsplice/dimmer");
+        console.refresh_ports(cx);
         console.load_show(show);
         console.doc.dirty = dirty;
         console
@@ -213,13 +226,15 @@ impl Console {
         self.cue_selected = None;
         self.blind = false;
         self.editing = None;
+        self.editor = None;
+        self.menu = None;
         self.reset_add_form();
         self.push_frame();
     }
 
     fn reset_add_form(&mut self) {
         self.add.channel = self.show.next_channel();
-        self.add.address = self.show.next_address(self.add.universe, self.add.kind.footprint()).unwrap_or(1);
+        self.add.address = self.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
     }
 
     /// The show changed: keep it, and redraw.
@@ -238,11 +253,10 @@ impl Console {
     /// Hand the DMX thread the levels on stage now.
     pub(super) fn push_frame(&self) {
         let now = self.now();
-        self.output.set_frame(Frame {
-            universes: self.engine.universes(&self.show, now),
-            protocol: Some(self.show.output.protocol),
-            host: self.show.output.dmx_host.clone(),
-        });
+        let out = self.engine.render(&self.show, now);
+        let o = &self.show.output;
+        self.output.set_frame(Frame { universes: out.universes, protocol: Some(o.protocol), host: o.dmx_host.clone(), usb_port: o.usb_port.clone(), usb_universe: o.usb_universe });
+        self.output.send_fixtures(&out.osc, &out.midi);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -296,6 +310,10 @@ impl Console {
     pub(super) fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.view = view;
+        // An interface plugged in since: in the lists.
+        if view == View::Patch {
+            self.refresh_ports(cx);
+        }
         cx.notify();
     }
 

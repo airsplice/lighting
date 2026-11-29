@@ -19,8 +19,26 @@ impl Console {
             Field::CueOsc => cue.map(|c| c.osc.clone()).unwrap_or_default(),
             Field::CueMsc => cue.map(|c| c.msc.clone()).unwrap_or_default(),
             Field::FixtureName(c) => fixture(c).map(|f| f.name.clone()).unwrap_or_default(),
-            Field::FixtureUniverse(c) => fixture(c).map(|f| f.universe.to_string()).unwrap_or_default(),
-            Field::FixtureAddress(c) => fixture(c).map(|f| f.address.to_string()).unwrap_or_default(),
+            Field::FixtureUniverse(c) => fixture(c).and_then(|f| f.dmx()).map(|(u, _)| u.to_string()).unwrap_or_default(),
+            Field::FixtureAddress(c) => fixture(c).and_then(|f| f.dmx()).map(|(_, a)| a.to_string()).unwrap_or_default(),
+            Field::FixtureHost(c) => fixture(c).and_then(|f| match &f.at {
+                Destination::Osc { host, .. } => Some(host.clone()),
+                _ => None,
+            }).unwrap_or_default(),
+            Field::FixturePort(c) => fixture(c).and_then(|f| match &f.at {
+                Destination::Osc { port, .. } => Some(port.to_string()),
+                _ => None,
+            }).unwrap_or_default(),
+            Field::FixtureMidiChannel(c) => fixture(c).and_then(|f| match &f.at {
+                Destination::Midi { channel, .. } => Some(channel.to_string()),
+                _ => None,
+            }).unwrap_or_default(),
+            Field::AddSearch => self.add.query.clone(),
+            Field::AddHost => self.add.host.clone(),
+            Field::AddPort => self.add.port.to_string(),
+            Field::AddMidiChannel => self.add.midi_channel.to_string(),
+            Field::UsbUniverse => self.show.output.usb_universe.to_string(),
+            Field::Editor(e) => self.editor_text(e),
             Field::AddCount => self.add.count.to_string(),
             Field::AddChannel => self.add.channel.to_string(),
             Field::AddUniverse => self.add.universe.to_string(),
@@ -29,7 +47,7 @@ impl Console {
             Field::OscHost => self.show.output.osc_host.clone(),
             Field::OscPort => self.show.output.osc_port.to_string(),
             Field::MscDevice => self.show.output.msc_device.to_string(),
-            Field::Param(p) => self.shown_value(p).map(|v| p.typed(v)).unwrap_or_default(),
+            Field::Param(p) => self.shown_value(p).map(|v| self.info(p).typed(v)).unwrap_or_default(),
             Field::Hex => self.shown_rgb().map(color::to_hex).unwrap_or_default(),
             Field::Hue => format!("{}", self.shown_hsv()[0].round() as u32 % 360),
             Field::Saturation => format!("{}", (self.shown_hsv()[1] * 100.0).round() as u32),
@@ -64,9 +82,9 @@ impl Console {
             if let Some(d) = digit
                 && self.view == View::Live
                 && !self.settings_open
-                && self.selected_params().contains(&Param::Intensity)
+                && self.selected_params().contains(&Param::INTENSITY)
             {
-                self.editing = Some(Editing::typed(Field::Param(Param::Intensity), d));
+                self.editing = Some(Editing::typed(Field::Param(Param::INTENSITY), d));
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -89,7 +107,13 @@ impl Console {
                 }
             }
             Typed::Cancel => self.editing = None,
-            Typed::Edited => {}
+            Typed::Edited => {
+                // The library is searched as the name is typed.
+                if editing.field == Field::AddSearch {
+                    let query = editing.text.clone();
+                    self.search_library(&query);
+                }
+            }
             Typed::Ignored => return,
         }
         cx.stop_propagation();
@@ -175,22 +199,41 @@ impl Console {
                     f.name = text.into();
                 }
             }
-            Field::FixtureUniverse(c) | Field::FixtureAddress(c) => {
+            Field::FixtureUniverse(c) | Field::FixtureAddress(c) | Field::FixtureHost(c) | Field::FixturePort(c) | Field::FixtureMidiChannel(c) => {
+                let footprint = self.show.fixture(c).map_or(1, |f| self.show.footprint(f)).max(1);
                 let Some(f) = self.show.patch.iter_mut().find(|f| f.channel == c) else { return Ok(()) };
-                if let Field::FixtureUniverse(_) = field {
-                    f.universe = number(text, "universe", 1, 63999)?;
-                } else {
-                    let last = 513 - f.kind.footprint();
-                    f.address = number(text, "address", 1, last)?;
+                match (&mut f.at, field) {
+                    (Destination::Dmx { universe, .. }, Field::FixtureUniverse(_)) => *universe = number(text, "universe", 1, 63999)?,
+                    (Destination::Dmx { address, .. }, Field::FixtureAddress(_)) => *address = number(text, "address", 1, 513 - footprint)?,
+                    (Destination::Osc { host, .. }, Field::FixtureHost(_)) => {
+                        if text.is_empty() {
+                            return Err("an OSC host, such as 127.0.0.1".into());
+                        }
+                        *host = text.into();
+                    }
+                    (Destination::Osc { port, .. }, Field::FixturePort(_)) => *port = number(text, "port", 1, 65535)?,
+                    (Destination::Midi { channel, .. }, Field::FixtureMidiChannel(_)) => *channel = number(text, "MIDI channel", 1, 16)?,
+                    _ => {}
                 }
             }
+            Field::AddSearch => {}
             Field::AddCount => self.add.count = number(text, "count", 1, 512)?,
             Field::AddChannel => self.add.channel = number(text, "channel", 1, 99999)?,
             Field::AddUniverse => {
                 self.add.universe = number(text, "universe", 1, 63999)?;
-                self.add.address = self.show.next_address(self.add.universe, self.add.kind.footprint()).unwrap_or(1);
+                self.add.address = self.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
             }
             Field::AddAddress => self.add.address = number(text, "address", 1, 512)?,
+            Field::AddHost => {
+                if text.is_empty() {
+                    return Err("an OSC host, such as 127.0.0.1".into());
+                }
+                self.add.host = text.into();
+            }
+            Field::AddPort => self.add.port = number(text, "port", 1, 65535)?,
+            Field::AddMidiChannel => self.add.midi_channel = number(text, "MIDI channel", 1, 16)?,
+            Field::UsbUniverse => self.show.output.usb_universe = number(text, "universe", 1, 63999)?,
+            Field::Editor(e) => self.apply_editor_field(e, text)?,
             Field::DmxHost => {
                 if !text.is_empty() {
                     crate::output::destination(self.show.output.protocol, text, 1)?;
@@ -212,7 +255,8 @@ impl Console {
                 self.show.output.msc_device = d;
             }
             Field::Param(p) => {
-                let v = p.parse_typed(text).ok_or_else(|| p.typed_range())?;
+                let info = self.info(p);
+                let v = info.parse_typed(text).ok_or_else(|| info.typed_range())?;
                 self.program(p, v);
             }
             Field::Hex => {

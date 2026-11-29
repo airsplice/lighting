@@ -12,13 +12,23 @@ impl Console {
             div().flex().items_center().gap(px(12.)).child(div().w(px(96.)).flex_none().text_sm().text_color(Theme::text_muted()).child(label.to_string())).child(div().flex_1().min_w_0().child(content))
         };
         let note = |text: String| div().pl(px(108.)).text_xs().text_color(Theme::text_placeholder()).child(text);
-        let protocols = div().flex().gap(px(6.)).children([Protocol::ArtNet, Protocol::Sacn].map(|p| {
+        let protocols = div().flex().gap(px(6.)).children(Protocol::ALL.map(|p| {
             pill(gpui::SharedString::from(format!("protocol-{p:?}")), p.label(), out.protocol == p).on_click(cx.listener(move |this, _, _, cx| this.set_protocol(p, cx)))
         }));
         let formats = div().flex().gap(px(6.)).children(MscFormat::ALL.map(|f| {
             pill(gpui::SharedString::from(format!("msc-format-{f:?}")), f.label(), out.msc_format == f).on_click(cx.listener(move |this, _, _, cx| this.set_msc_format(f, cx)))
         }));
         let empty_host = if out.protocol == Protocol::ArtNet { "Broadcast" } else { "Multicast" };
+        let usb_ports = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .children(self.serial_ports.iter().enumerate().map(|(i, p)| {
+                let path = p.path.clone();
+                pill(gpui::SharedString::from(format!("usb-port-{i}")), p.label.clone(), out.usb_port == p.path).on_click(cx.listener(move |this, _, _, cx| this.set_usb_port(path.clone(), cx)))
+            }))
+            .when(self.serial_ports.is_empty(), |el| el.child(div().text_sm().text_color(Theme::text_placeholder()).child("None found")))
+            .child(icon_button("usb-refresh", Icon::Refresh, false, cx.listener(|this, _, _, cx| this.refresh_ports(cx))));
         let midi = match self.output.midi_status() {
             Ok(name) => format!("Other apps on this computer see the MIDI input \"{name}\"."),
             Err(e) => e,
@@ -71,11 +81,18 @@ impl Console {
                         )
                         .child(section("DMX"))
                         .child(row("Protocol", protocols.into_any_element()))
-                        .child(row("Send to", self.field_el(Field::DmxHost, empty_host, cx).into_any_element()))
-                        .child(note(match out.protocol {
-                            Protocol::ArtNet => "Empty reaches every Art-Net device on the network. An IP address sends to one node only.".into(),
-                            Protocol::Sacn => "Empty sends each universe to its multicast group, which sACN devices listen to. An IP address sends to one node only.".into(),
-                        }))
+                        .map(|el| {
+                            if out.protocol.is_usb() {
+                                el.child(row("Interface", usb_ports.into_any_element()))
+                                    .child(row("Universe", self.field_el(Field::UsbUniverse, "1", cx).into_any_element()))
+                            } else {
+                                el.child(row("Send to", self.field_el(Field::DmxHost, empty_host, cx).into_any_element())).child(note(match out.protocol {
+                                    Protocol::Sacn => "Empty sends each universe to its multicast group, which sACN devices listen to. An IP address sends to one node only.".into(),
+                                    _ => "Empty reaches every Art-Net device on the network. An IP address sends to one node only.".into(),
+                                }))
+                            }
+                        })
+                        .when_some(self.output.dmx_error(), |el, e| el.child(note(e).text_color(Theme::warning())))
                         .child(section("OSC"))
                         .child(row("Host", self.field_el(Field::OscHost, "127.0.0.1", cx).into_any_element()))
                         .child(row("Port", self.field_el(Field::OscPort, "8000", cx).into_any_element()))

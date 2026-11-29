@@ -1,5 +1,5 @@
 //! A show: the patch (which fixture each channel is, and where it listens),
-//! the cue list, and where the output goes.
+//! the fixture types it uses, the cue list, and where the output goes.
 //!
 //! Channels are the numbers the designer works with, as on Eos and grandMA:
 //! channel 11 is "Wash 1" wherever it is addressed. Universes count from 1,
@@ -7,8 +7,8 @@
 //!
 //! | Module | Holds |
 //! |---|---|
-//! | `param` | what a fixture can do, and how values are typed and shown |
-//! | `library` | the fixture library: each kind's DMX channels and named ranges |
+//! | `param` | a fixture's parameters (its type's controls), and how values are typed and shown |
+//! | `library` | the fixture library: the console's own types, the Open Fixture Library, and types made or imported here |
 //! | `cue_number` | cue numbers (1, 2.5) and how they sort and print |
 //! | `file` | reading and writing shows in `.airsplice` files |
 //! | `demo` | the demo show |
@@ -16,43 +16,46 @@
 mod cue_number;
 mod demo;
 mod file;
-mod library;
-mod param;
+pub mod library;
+pub mod param;
+#[cfg(test)]
+pub(crate) use tests::add;
 
 use std::collections::BTreeMap;
 
+use airsplice_fixture::{Attribute, Destination, FixtureType, Mode, Protocol as Speaks};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_norway::Mapping;
 
 pub use cue_number::CueNumber;
 pub use file::{EXTENSION, LEGACY_EXTENSION, SECTION, SECTION_VERSION, is_legacy_file};
-pub use library::{FixtureKind, Range, Slot};
-pub use param::Param;
+pub use param::{Info, Param, Range, is_emitter};
 
 /// A patched fixture.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fixture {
     pub channel: u32,
     pub name: String,
-    pub kind: FixtureKind,
-    /// From 1.
-    pub universe: u16,
-    /// 1 to 512.
-    pub address: u16,
+    /// Its type's key, among the show's types.
+    #[serde(rename = "type")]
+    pub type_key: String,
+    pub mode: String,
+    /// Where it listens: a DMX universe (from 1) and address (1 to 512),
+    /// an OSC host and port, or a MIDI output and channel.
+    pub at: Destination,
     /// Keys this version does not know, kept as they were.
     #[serde(flatten)]
     pub other: Mapping,
 }
 
 impl Fixture {
-    /// The last address it uses.
-    pub fn last_address(&self) -> u16 {
-        self.address + self.kind.footprint() - 1
-    }
-
-    fn overlaps(&self, other: &Fixture) -> bool {
-        self.universe == other.universe && self.address <= other.last_address() && other.address <= self.last_address()
+    /// Its DMX universe and address, if it is on DMX.
+    pub fn dmx(&self) -> Option<(u16, u16)> {
+        match self.at {
+            Destination::Dmx { universe, address } => Some((universe, address)),
+            _ => None,
+        }
     }
 }
 
@@ -110,14 +113,30 @@ pub enum Protocol {
     ArtNet,
     #[serde(rename = "sacn", alias = "Sacn")]
     Sacn,
+    /// A USB interface speaking the Enttec DMX USB Pro protocol (Enttec,
+    /// DMXking and others): one universe.
+    #[serde(rename = "usb_pro")]
+    UsbPro,
+    /// An FTDI Open DMX cable, the computer timing the signal: one universe.
+    #[serde(rename = "open_dmx")]
+    OpenDmx,
 }
 
 impl Protocol {
+    pub const ALL: [Protocol; 4] = [Protocol::ArtNet, Protocol::Sacn, Protocol::UsbPro, Protocol::OpenDmx];
+
     pub fn label(self) -> &'static str {
         match self {
             Protocol::ArtNet => "Art-Net",
             Protocol::Sacn => "sACN",
+            Protocol::UsbPro => "USB Pro",
+            Protocol::OpenDmx => "Open DMX",
         }
+    }
+
+    /// Goes out of a USB interface rather than the network.
+    pub fn is_usb(self) -> bool {
+        matches!(self, Protocol::UsbPro | Protocol::OpenDmx)
     }
 }
 
@@ -166,6 +185,12 @@ pub struct OutputSettings {
     /// group, which is what nodes listen to out of the box.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dmx_host: String,
+    /// The USB interface's serial port, for USB Pro and Open DMX.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub usb_port: String,
+    /// The universe a USB interface sends (from 1).
+    #[serde(skip_serializing_if = "is_one")]
+    pub usb_universe: u16,
     pub osc_host: String,
     pub osc_port: u16,
     /// 0 to 111, or 127 for every device (the all-call).
@@ -182,6 +207,8 @@ impl Default for OutputSettings {
         OutputSettings {
             protocol: Protocol::ArtNet,
             dmx_host: String::new(),
+            usb_port: String::new(),
+            usb_universe: 1,
             osc_host: "127.0.0.1".into(),
             osc_port: 8000,
             msc_device: 127,
@@ -199,6 +226,10 @@ pub struct Show {
     pub patch: Vec<Fixture>,
     /// In cue number order.
     pub cues: Vec<Cue>,
+    /// The types the patch uses, so a show opens without the library it
+    /// was made with.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<FixtureType>,
     /// Keys this version does not know, kept as they were.
     #[serde(flatten)]
     pub other: Mapping,
@@ -209,19 +240,82 @@ impl Show {
         self.patch.iter().find(|f| f.channel == channel)
     }
 
-    /// Every channel and parameter, with its value when nothing is set.
-    pub fn home(&self) -> BTreeMap<(u32, Param), f32> {
-        self.patch.iter().flat_map(|f| f.kind.params().into_iter().map(move |p| ((f.channel, p), p.home()))).collect()
+    pub fn type_of(&self, f: &Fixture) -> Option<&FixtureType> {
+        self.types.iter().find(|t| t.key == f.type_key)
     }
 
-    /// Channels whose addresses overlap another fixture's.
+    pub fn mode_of(&self, f: &Fixture) -> Option<&Mode> {
+        self.type_of(f).and_then(|t| t.mode(&f.mode))
+    }
+
+    /// How many DMX channels it takes from its address (0 off DMX).
+    pub fn footprint(&self, f: &Fixture) -> u16 {
+        match f.at {
+            Destination::Dmx { .. } => self.mode_of(f).map_or(1, Mode::footprint).max(1),
+            _ => 0,
+        }
+    }
+
+    /// The last address it uses.
+    pub fn last_address(&self, f: &Fixture) -> Option<u16> {
+        f.dmx().map(|(_, a)| a + self.footprint(f) - 1)
+    }
+
+    /// What a fixture can be set to, in its type's order: its controls,
+    /// after an intensity of its own when it has a color but no dimmer
+    /// (scaling its colors, so it still has a fader).
+    pub fn params(&self, f: &Fixture) -> Vec<Info> {
+        let Some(mode) = self.mode_of(f) else { return Vec::new() };
+        let mut out: Vec<Info> = mode.controls.iter().map(Info::of).collect();
+        if virtual_intensity(mode) {
+            out.insert(0, Info::virtual_intensity());
+        }
+        out
+    }
+
+    /// How `param` behaves on `channel`.
+    pub fn info(&self, channel: u32, param: Param) -> Option<Info> {
+        let f = self.fixture(channel)?;
+        let mode = self.mode_of(f)?;
+        match mode.control(param.name()) {
+            Some(c) => Some(Info::of(c)),
+            None if param == Param::INTENSITY && virtual_intensity(mode) => Some(Info::virtual_intensity()),
+            None => None,
+        }
+    }
+
+    pub fn has(&self, channel: u32, param: Param) -> bool {
+        self.info(channel, param).is_some()
+    }
+
+    /// Whether `param` on `channel` jumps rather than fades (see
+    /// `Info::snaps`), without building its `Info`.
+    pub fn snaps(&self, channel: u32, param: Param) -> bool {
+        let control = self.fixture(channel).and_then(|f| self.mode_of(f)).and_then(|m| m.control(param.name()));
+        control.is_some_and(|c| param::snaps(c.attribute))
+    }
+
+    /// `channel`'s parameters that do `attribute`.
+    pub fn with_attribute(&self, channel: u32, attribute: Attribute) -> Vec<Param> {
+        self.fixture(channel).map(|f| self.params(f).into_iter().filter(|i| i.attribute == attribute).map(|i| i.param).collect()).unwrap_or_default()
+    }
+
+    /// Every channel and parameter, with its value when nothing is set.
+    pub fn home(&self) -> BTreeMap<(u32, Param), f32> {
+        self.patch.iter().flat_map(|f| self.params(f).into_iter().map(move |i| ((f.channel, i.param), i.home))).collect()
+    }
+
+    /// Channels whose DMX addresses overlap another fixture's.
     pub fn conflicts(&self) -> Vec<u32> {
-        let mut out: Vec<u32> = self
+        let spans: Vec<(u32, u16, u16, u16)> = self
             .patch
             .iter()
-            .filter(|a| self.patch.iter().any(|b| b.channel != a.channel && a.overlaps(b)))
-            .map(|f| f.channel)
+            .filter_map(|f| {
+                let (u, a) = f.dmx()?;
+                Some((f.channel, u, a, a + self.footprint(f) - 1))
+            })
             .collect();
+        let mut out: Vec<u32> = spans.iter().filter(|a| spans.iter().any(|b| b.0 != a.0 && a.1 == b.1 && a.2 <= b.3 && b.2 <= a.3)).map(|a| a.0).collect();
         out.sort_unstable();
         out
     }
@@ -229,8 +323,8 @@ impl Show {
     /// The first address in `universe` with room for `footprint` channels
     /// after everything patched there.
     pub fn next_address(&self, universe: u16, footprint: u16) -> Option<u16> {
-        let after = self.patch.iter().filter(|f| f.universe == universe).map(|f| f.last_address() + 1).max().unwrap_or(1);
-        (after + footprint - 1 <= 512).then_some(after)
+        let after = self.patch.iter().filter(|f| f.dmx().is_some_and(|(u, _)| u == universe)).filter_map(|f| self.last_address(f)).map(|a| a + 1).max().unwrap_or(1);
+        (after + footprint.max(1) - 1 <= 512).then_some(after)
     }
 
     /// The first channel after every one patched.
@@ -238,68 +332,133 @@ impl Show {
         self.patch.iter().map(|f| f.channel + 1).max().unwrap_or(1)
     }
 
-    /// Patch `count` fixtures of `kind` from channel `channel` and
-    /// `address`, each straight after the one before.
-    pub fn add_fixtures(&mut self, kind: FixtureKind, count: u32, channel: u32, universe: u16, address: u16) -> Result<()> {
+    /// Add or replace a type, by key.
+    pub fn put_type(&mut self, t: FixtureType) {
+        match self.types.iter_mut().find(|o| o.key == t.key) {
+            Some(o) => *o = t,
+            None => self.types.push(t),
+        }
+    }
+
+    /// Patch `count` fixtures of `t`'s `mode` from channel `channel` and
+    /// `at`, each straight after the one before (on DMX; OSC and MIDI
+    /// fixtures all go to `at`).
+    pub fn add_fixtures(&mut self, t: &FixtureType, mode: &str, count: u32, channel: u32, at: Destination) -> Result<()> {
         if count == 0 {
             bail!("add at least one fixture");
         }
         if channel == 0 {
             bail!("channels start at 1");
         }
-        if universe == 0 {
-            bail!("universes start at 1");
+        let Some(m) = t.mode(mode) else { bail!("{} has no mode {mode}", t.title()) };
+        let fits = matches!((m.protocol, &at), (Speaks::Dmx, Destination::Dmx { .. }) | (Speaks::Osc, Destination::Osc { .. }) | (Speaks::Midi, Destination::Midi { .. }));
+        if !fits {
+            bail!("{mode} is {}", m.protocol.label());
         }
-        let last = address as u32 + count * kind.footprint() as u32 - 1;
-        if address == 0 || last > 512 {
-            bail!("{count} × {} from address {address} does not fit in the universe (512)", kind.label());
+        let footprint = m.footprint().max(1);
+        if let Destination::Dmx { universe, address } = at {
+            if universe == 0 {
+                bail!("universes start at 1");
+            }
+            let last = address as u32 + count * footprint as u32 - 1;
+            if address == 0 || last > 512 {
+                bail!("{count} × {} from address {address} does not fit in the universe (512)", t.title());
+            }
         }
         if let Some(taken) = (channel..channel + count).find(|c| self.fixture(*c).is_some()) {
             bail!("channel {taken} is already patched");
         }
-        let numbered = self.patch.iter().filter(|f| f.kind.default_name() == kind.default_name()).count() as u32;
+        if self.types.iter().any(|o| o.key == t.key && o != t) && self.patch.iter().any(|f| f.type_key == t.key) {
+            bail!("the patch has a different {} already", t.title());
+        }
+        self.put_type(t.clone());
+        let base = library::default_name(t);
+        let numbered = self.patch.iter().filter(|f| self.type_of(f).map(library::default_name).as_deref() == Some(base.as_str())).count() as u32;
         for i in 0..count {
-            self.patch.push(Fixture {
-                channel: channel + i,
-                name: format!("{} {}", kind.default_name(), numbered + i + 1),
-                kind,
-                universe,
-                address: address + (i * kind.footprint() as u32) as u16,
-                other: Mapping::new(),
-            });
+            let at = match &at {
+                Destination::Dmx { universe, address } => Destination::Dmx { universe: *universe, address: address + (i * footprint as u32) as u16 },
+                other => other.clone(),
+            };
+            self.patch.push(Fixture { channel: channel + i, name: format!("{base} {}", numbered + i + 1), type_key: t.key.clone(), mode: mode.into(), at, other: Mapping::new() });
         }
         self.patch.sort_by_key(|f| f.channel);
         Ok(())
     }
 
-    /// Unpatch a channel, and forget what the cues hold for it.
+    /// Unpatch a channel, and forget what the cues hold for it. A type no
+    /// fixture uses any more goes too.
     pub fn remove_fixture(&mut self, channel: u32) {
         self.patch.retain(|f| f.channel != channel);
         for cue in &mut self.cues {
             cue.moves.remove(&channel);
         }
+        self.drop_unused_types();
+    }
+
+    pub fn drop_unused_types(&mut self) {
+        let used: Vec<String> = self.patch.iter().map(|f| f.type_key.clone()).collect();
+        self.types.retain(|t| used.contains(&t.key));
     }
 }
 
+fn is_one(n: &u16) -> bool {
+    *n == 1
+}
+
+/// Has a color but no dimmer: dimmed by scaling its colors.
+pub fn virtual_intensity(mode: &Mode) -> bool {
+    !mode.controls.iter().any(|c| c.attribute == Attribute::Intensity) && mode.controls.iter().any(|c| is_emitter(c.attribute))
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn kind(key: &str) -> FixtureType {
+        library::builtin().into_iter().find(|t| t.key == key).unwrap()
+    }
+
+    pub(crate) fn add(show: &mut Show, key: &str, count: u32, channel: u32, universe: u16, address: u16) {
+        let t = kind(key);
+        let mode = t.modes[0].name.clone();
+        show.add_fixtures(&t, &mode, count, channel, Destination::Dmx { universe, address }).unwrap();
+    }
 
     #[test]
     fn fixtures_are_added_one_after_another_and_conflicts_found() {
         let mut show = Show::default();
-        show.add_fixtures(FixtureKind::Rgbw, 3, 11, 1, 10).unwrap();
-        let at: Vec<_> = show.patch.iter().map(|f| (f.channel, f.name.as_str(), f.address)).collect();
+        add(&mut show, "airsplice/rgbw", 3, 11, 1, 10);
+        let at: Vec<_> = show.patch.iter().map(|f| (f.channel, f.name.as_str(), f.dmx().unwrap().1)).collect();
         assert_eq!(at, [(11, "Wash 1", 10), (12, "Wash 2", 14), (13, "Wash 3", 18)]);
+        assert_eq!(show.types.len(), 1, "the type is kept with the show");
         assert_eq!(show.next_address(1, 1), Some(22));
         assert_eq!(show.next_address(2, 1), Some(1));
         assert_eq!(show.next_channel(), 14);
-        assert!(show.add_fixtures(FixtureKind::Dimmer, 2, 12, 1, 100).unwrap_err().to_string().contains("channel 12"));
-        assert!(show.add_fixtures(FixtureKind::MovingHead, 2, 1, 1, 500).is_err(), "past 512");
+        let dimmer = kind("airsplice/dimmer");
+        let one = Destination::Dmx { universe: 1, address: 100 };
+        assert!(show.add_fixtures(&dimmer, "1 channel", 2, 12, one.clone()).unwrap_err().to_string().contains("channel 12"));
+        assert!(show.add_fixtures(&kind("airsplice/moving-head"), "8 channels", 2, 1, Destination::Dmx { universe: 1, address: 500 }).is_err(), "past 512");
+        assert!(show.add_fixtures(&dimmer, "1 channel", 1, 1, Destination::Osc { host: "h".into(), port: 1 }).is_err(), "a DMX mode on OSC");
         assert!(show.conflicts().is_empty());
-        show.add_fixtures(FixtureKind::Dimmer, 1, 1, 1, 15).unwrap();
+        add(&mut show, "airsplice/dimmer", 1, 1, 1, 15);
         assert_eq!(show.conflicts(), vec![1, 12]);
-        show.add_fixtures(FixtureKind::Dimmer, 1, 2, 2, 15).unwrap();
+        add(&mut show, "airsplice/dimmer", 1, 2, 2, 15);
         assert_eq!(show.conflicts(), vec![1, 12], "another universe");
+        show.remove_fixture(11);
+        show.remove_fixture(12);
+        show.remove_fixture(13);
+        assert_eq!(show.types.len(), 1, "a type no fixture uses goes");
+    }
+
+    #[test]
+    fn a_fixture_without_a_dimmer_is_dimmed_by_its_colors() {
+        let mut show = Show::default();
+        add(&mut show, "airsplice/rgb", 1, 1, 1, 1);
+        add(&mut show, "airsplice/moving-head", 1, 2, 1, 10);
+        let params = |c: u32| show.params(show.fixture(c).unwrap()).into_iter().map(|i| i.param.name()).collect::<Vec<_>>();
+        assert_eq!(params(1), ["Intensity", "Red", "Green", "Blue"]);
+        assert_eq!(params(2), ["Pan", "Tilt", "Intensity", "Red", "Green", "Blue"]);
+        assert_eq!(show.with_attribute(2, Attribute::Pan), vec![Param::PAN]);
+        assert_eq!(show.home()[&(2, Param::PAN)], 0.5);
     }
 }

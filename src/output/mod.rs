@@ -1,15 +1,20 @@
-//! Sending: DMX levels 40 times a second over Art-Net or sACN, and the OSC
+//! Sending: DMX levels 40 times a second over Art-Net, sACN or a USB
+//! interface, OSC and MIDI fixtures' values as they change, and the OSC
 //! and MIDI Show Control a cue fires.
 //!
 //! DMX goes out continuously from its own thread, as desks do: receivers
 //! hold the last levels they heard and give up on a source that goes quiet
-//! for a few seconds. The console hands it each new frame of levels.
+//! for a few seconds. The console hands it each new frame of levels. A USB
+//! interface has a thread of its own (`usb`).
 
 pub mod midi;
+pub mod midi_out;
 pub mod packets;
+pub mod serial;
+pub mod usb;
 
-use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,6 +32,9 @@ pub struct Frame {
     pub protocol: Option<Protocol>,
     /// Empty: broadcast (Art-Net) or multicast (sACN).
     pub host: String,
+    /// For a USB interface: its serial port, and the universe it sends.
+    pub usb_port: String,
+    pub usb_universe: u16,
 }
 
 /// Where DMX for `universe` (from 1) goes, and the universe number on the
@@ -37,6 +45,7 @@ pub fn destination(protocol: Protocol, host: &str, universe: u16) -> Result<(Soc
     let (default_ip, port, number): (IpAddr, u16, u16) = match protocol {
         Protocol::ArtNet => (Ipv4Addr::BROADCAST.into(), packets::ARTNET_PORT, universe - 1),
         Protocol::Sacn => (packets::sacn_group(universe).into(), packets::SACN_PORT, universe),
+        Protocol::UsbPro | Protocol::OpenDmx => return Err("a USB interface, not the network".into()),
     };
     let host = host.trim();
     let to = if host.is_empty() {
@@ -56,12 +65,31 @@ struct Shared {
     error: Option<String>,
 }
 
+/// How long a MIDI output that could not be opened waits to be tried again.
+const RETRY: Duration = Duration::from_secs(2);
+
+/// OSC and MIDI fixtures: what was last sent, to send only changes, and
+/// the MIDI outputs open.
+#[derive(Default)]
+struct Fixtures {
+    osc: HashMap<(String, u16, String), f32>,
+    midi: HashMap<(String, u8, u8), Vec<u8>>,
+    ports: HashMap<String, Result<midi_out::MidiOut, (String, Instant)>>,
+    /// Why an OSC destination or MIDI output is not being reached, by name.
+    problems: BTreeMap<String, String>,
+}
+
 pub struct Output {
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     socket: Option<UdpSocket>,
     midi: Result<midi::Out, String>,
+    /// The USB interface sending, and which it is.
+    usb: Mutex<Option<((usb::Kind, String), usb::Interface)>>,
+    fixtures: Mutex<Fixtures>,
+    /// Sends nothing (tests).
+    silent: bool,
 }
 
 impl Output {
@@ -77,17 +105,115 @@ impl Output {
             let (shared, stop) = (shared.clone(), stop.clone());
             std::thread::Builder::new().name("dmx-out".into()).spawn(move || run(socket, shared, stop)).expect("spawn the DMX thread")
         });
-        Output { shared, stop, thread, socket, midi: midi::Out::open() }
+        Output { shared, stop, thread, socket, midi: midi::Out::open(), usb: Mutex::new(None), fixtures: Mutex::default(), silent: false }
     }
 
     /// Output that sends nothing, for tests.
     pub fn silent() -> Self {
-        Output { shared: Arc::default(), stop: Arc::default(), thread: None, socket: None, midi: Err("off".into()) }
+        Output {
+            shared: Arc::default(),
+            stop: Arc::default(),
+            thread: None,
+            socket: None,
+            midi: Err("off".into()),
+            usb: Mutex::new(None),
+            fixtures: Mutex::default(),
+            silent: true,
+        }
+    }
+
+    /// Sends nothing (a test's).
+    pub fn is_silent(&self) -> bool {
+        self.silent
     }
 
     /// The levels to send from now on.
     pub fn set_frame(&self, frame: Frame) {
+        if !self.silent {
+            self.drive_usb(&frame);
+        }
         self.shared.lock().unwrap().frame = frame;
+    }
+
+    /// Start, change or stop the USB interface for `frame`, and hand it its
+    /// universe.
+    fn drive_usb(&self, frame: &Frame) {
+        let mut usb = self.usb.lock().unwrap();
+        let want = match frame.protocol {
+            Some(Protocol::UsbPro) if !frame.usb_port.is_empty() => Some((usb::Kind::Pro, frame.usb_port.clone())),
+            Some(Protocol::OpenDmx) if !frame.usb_port.is_empty() => Some((usb::Kind::OpenDmx, frame.usb_port.clone())),
+            _ => None,
+        };
+        if usb.as_ref().map(|(k, _)| k) != want.as_ref() {
+            *usb = want.map(|(kind, port)| ((kind, port.clone()), usb::Interface::start(kind, &port)));
+        }
+        if let Some((_, iface)) = usb.as_ref() {
+            iface.set(frame.universes.get(&frame.usb_universe.max(1)).map_or(&[0u8; 512][..], |u| &u[..]));
+        }
+    }
+
+    /// Send OSC and MIDI fixtures' values that changed since last time.
+    pub fn send_fixtures(&self, osc: &[(String, u16, String, f32)], midi: &[(String, Vec<u8>)]) {
+        if self.silent {
+            return;
+        }
+        let mut f = self.fixtures.lock().unwrap();
+        let mut problems = BTreeMap::new();
+        for (host, port, path, v) in osc {
+            let key = (host.clone(), *port, path.clone());
+            if f.osc.get(&key) == Some(v) {
+                continue;
+            }
+            let to = format!("{host}:{port}");
+            let sent = self.socket.as_ref().ok_or_else(|| "no network socket".to_string()).and_then(|s| {
+                let addr = to.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)).ok_or_else(|| format!("{host} not found"))?;
+                s.send_to(&packets::osc_message(path, &[packets::OscArg::Float(*v)]), addr).map(|_| ()).map_err(|e| e.to_string())
+            });
+            match sent {
+                Ok(()) => {
+                    f.osc.insert(key, *v);
+                }
+                Err(e) => {
+                    problems.insert(to, e);
+                }
+            }
+        }
+        for (port, bytes) in midi {
+            // A note's on and off are the same thing changing.
+            let status = if bytes[0] & 0xe0 == 0x80 { 0x90 | (bytes[0] & 0x0f) } else { bytes[0] };
+            let data = if matches!(bytes[0] & 0xf0, 0xc0 | 0xe0) { 0 } else { bytes.get(1).copied().unwrap_or(0) };
+            let key = (port.clone(), status, data);
+            if f.midi.get(&key) == Some(bytes) {
+                continue;
+            }
+            let retry = matches!(f.ports.get(port), Some(Err((_, at))) if at.elapsed() >= RETRY);
+            if retry || !f.ports.contains_key(port) {
+                f.ports.insert(port.clone(), midi_out::MidiOut::open(port).map_err(|e| (e, Instant::now())));
+            }
+            let sent = match f.ports.get_mut(port) {
+                Some(Ok(out)) => out.send(bytes),
+                Some(Err((e, _))) => Err(e.clone()),
+                None => Err("not open".into()),
+            };
+            match sent {
+                Ok(()) => {
+                    f.midi.insert(key, bytes.clone());
+                }
+                Err(e) => {
+                    // Unplugged: opened again next time.
+                    if matches!(f.ports.get(port), Some(Ok(_))) {
+                        f.ports.insert(port.clone(), Err((e.clone(), Instant::now())));
+                    }
+                    problems.insert(port.clone(), e);
+                }
+            }
+        }
+        f.problems = problems;
+    }
+
+    /// Why OSC destinations or MIDI outputs fixtures use are not reached.
+    pub fn fixture_problems(&self) -> BTreeMap<String, String> {
+        self.fixtures.lock().unwrap().problems.clone()
     }
 
     pub fn frame(&self) -> Frame {
@@ -96,6 +222,13 @@ impl Output {
 
     /// Why DMX is not going out, if it is not.
     pub fn dmx_error(&self) -> Option<String> {
+        if let Some((_, iface)) = self.usb.lock().unwrap().as_ref() {
+            return iface.problem();
+        }
+        let frame_usb = self.shared.lock().unwrap().frame.protocol.is_some_and(Protocol::is_usb);
+        if frame_usb && !self.silent {
+            return Some("choose the interface's port in the settings".into());
+        }
         if self.socket.is_none() {
             return Some("no network socket".into());
         }
@@ -164,15 +297,16 @@ fn run(socket: UdpSocket, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
     let mut broadcasts = broadcast_addresses();
     let mut looked = Instant::now();
     let send = |frame: &Frame, sequence: u8, terminated: bool, broadcasts: &[Ipv4Addr]| -> Option<String> {
-        let protocol = frame.protocol?;
+        // A USB interface has its own thread.
+        let protocol = frame.protocol.filter(|p| !p.is_usb())?;
         for (universe, slots) in &frame.universes {
             let (to, number) = match destination(protocol, &frame.host, *universe) {
                 Ok(d) => d,
                 Err(e) => return Some(e),
             };
             let packet = match protocol {
-                Protocol::ArtNet => packets::artnet(number, sequence, slots),
                 Protocol::Sacn => packets::sacn(number, sequence, slots, terminated),
+                _ => packets::artnet(number, sequence, slots),
             };
             let targets: Vec<SocketAddr> = if to.ip() == IpAddr::V4(Ipv4Addr::BROADCAST) {
                 broadcasts.iter().map(|ip| SocketAddr::new((*ip).into(), to.port())).collect()
@@ -242,7 +376,7 @@ mod tests {
         slots[0] = 200;
         // On its own port, so nothing reaches a real receiver on this
         // computer (such as a running airsplice-player).
-        output.set_frame(Frame { universes: [(2, slots)].into(), protocol: Some(Protocol::ArtNet), host: format!("127.0.0.1:{port}") });
+        output.set_frame(Frame { universes: [(2, slots)].into(), protocol: Some(Protocol::ArtNet), host: format!("127.0.0.1:{port}"), ..Frame::default() });
         let mut buf = [0u8; 600];
         let mut sequences = Vec::new();
         while sequences.len() < 3 {
@@ -265,5 +399,24 @@ mod tests {
         let (n, _) = receiver.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..n], packets::osc_message("/airsplice/clip/2", &[]).as_slice());
         assert!(output.send_osc(&settings, "nope").is_err());
+    }
+
+    #[test]
+    fn osc_fixtures_are_sent_their_values_when_they_change() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let port = receiver.local_addr().unwrap().port();
+        let output = Output::start();
+        let osc = vec![("127.0.0.1".to_string(), port, "/haze".to_string(), 0.5f32)];
+        output.send_fixtures(&osc, &[]);
+        let mut buf = [0u8; 64];
+        let (n, _) = receiver.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], packets::osc_message("/haze", &[packets::OscArg::Float(0.5)]).as_slice());
+        // The same value again: nothing sent.
+        output.send_fixtures(&osc, &[]);
+        assert!(receiver.recv_from(&mut buf).is_err());
+        assert!(output.fixture_problems().is_empty());
+        output.send_fixtures(&[], &[("No such output".into(), vec![0xb0, 7, 1])]);
+        assert!(output.fixture_problems().contains_key("No such output"));
     }
 }

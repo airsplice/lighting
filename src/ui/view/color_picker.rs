@@ -30,7 +30,7 @@ impl Console {
             }
             ColorMode::Hsv => self.render_hsv(cx),
             ColorMode::Rgb => {
-                let params: Vec<Param> = self.selected_params().into_iter().filter(|p| p.is_color()).collect();
+                let params: Vec<Param> = self.selected_params().into_iter().filter(|p| crate::ui::console::PICKER.contains(p)).collect();
                 let hex = self.shown_rgb().map(color::to_hex).unwrap_or_default();
                 div()
                     .flex()

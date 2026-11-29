@@ -16,12 +16,12 @@ impl Console {
 
     /// Grab the pan and tilt pad.
     pub(super) fn start_pad(&mut self, at: Point<Pixels>, fine: bool) {
-        let pan = self.shown_value(Param::Pan).unwrap_or(0.5);
-        let tilt = self.shown_value(Param::Tilt).unwrap_or(0.5);
+        let pan = self.shown_value(Param::PAN).unwrap_or(0.5);
+        let tilt = self.shown_value(Param::TILT).unwrap_or(0.5);
         let Some(bounds) = self.pointer.bounds(Drag::PanTilt) else { return };
         let grab = PadGrab::press(bounds, at, pan, tilt, fine);
-        self.program(Param::Pan, grab.pan);
-        self.program(Param::Tilt, grab.tilt);
+        self.program(Param::PAN, grab.pan);
+        self.program(Param::TILT, grab.tilt);
         self.push_frame();
         self.pointer.pad = Some(grab);
     }
@@ -34,14 +34,14 @@ impl Console {
                 let Some(grab) = self.pointer.pad else { return };
                 // Switching Shift mid-drag carries on from where the handle is.
                 if grab.fine != fine {
-                    let pan = self.shown_value(Param::Pan).unwrap_or(grab.pan);
-                    let tilt = self.shown_value(Param::Tilt).unwrap_or(grab.tilt);
+                    let pan = self.shown_value(Param::PAN).unwrap_or(grab.pan);
+                    let tilt = self.shown_value(Param::TILT).unwrap_or(grab.tilt);
                     self.pointer.pad = Some(PadGrab { at, pan, tilt, fine });
                     return;
                 }
                 let (pan, tilt) = grab.moved(bounds, at);
-                self.program(Param::Pan, pan);
-                self.program(Param::Tilt, tilt);
+                self.program(Param::PAN, pan);
+                self.program(Param::TILT, tilt);
                 self.push_frame();
                 cx.notify();
             }

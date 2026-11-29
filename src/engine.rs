@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
 
+use airsplice_fixture::Attribute;
+
 use crate::show::{Cue, CueNumber, Param, Show};
 
 /// A channel's parameter.
@@ -178,7 +180,7 @@ impl Engine {
             .into_iter()
             .map(|(key, to)| {
                 let from = fade.from.get(&key).copied().unwrap_or(to);
-                let v = if key.1.snaps() { to } else { from + (to - from) * p };
+                let v = if show.snaps(key.0, key.1) { to } else { from + (to - from) * p };
                 (key, v)
             })
             .collect()
@@ -381,44 +383,75 @@ impl Engine {
     /// DMX levels by universe (numbered from 1) at `now`, with the grand
     /// master and blackout applied to intensity.
     pub fn universes(&self, show: &Show, now: f64) -> BTreeMap<u16, [u8; 512]> {
+        self.render(show, now).universes
+    }
+
+    /// What is on stage at `now`, as sent: DMX by universe, and each OSC
+    /// and MIDI fixture's messages. The grand master and blackout scale
+    /// intensity; a fixture dimmed by its colors has them scaled too.
+    pub fn render(&self, show: &Show, now: f64) -> Rendered {
         let look = self.look(show, now);
         let master = if self.blackout { 0.0 } else { self.grand_master.clamp(0.0, 1.0) };
-        let mut out: BTreeMap<u16, [u8; 512]> = BTreeMap::new();
+        let mut out = Rendered::default();
+        let mut wire = airsplice_fixture::Rendered::default();
         for f in &show.patch {
-            let get = |p: Param| look.get(&(f.channel, p)).copied().unwrap_or(p.home()).clamp(0.0, 1.0);
-            let intensity = get(Param::Intensity) * master;
-            let slots = f.kind.slots();
-            let universe = out.entry(f.universe).or_insert([0; 512]);
-            for (i, slot) in slots.iter().enumerate() {
-                let Some(dmx) = universe.get_mut(f.address as usize - 1 + i) else { continue };
-                let mut v = get(slot.param);
-                if slot.param == Param::Intensity {
-                    v = intensity;
-                } else if slot.param.is_color() && f.kind.virtual_intensity() {
-                    v *= intensity;
-                }
-                let wide = slots.iter().any(|s| s.param == slot.param && s.fine);
-                *dmx = if wide {
-                    let v16 = (v * 65535.0).round() as u16;
-                    if slot.fine { (v16 & 0xff) as u8 } else { (v16 >> 8) as u8 }
-                } else {
-                    (v * 255.0).round() as u8
-                };
+            let Some(mode) = show.mode_of(f) else { continue };
+            // This fixture's values, by control name.
+            let values: Vec<(&str, f32)> = look.range((f.channel, Param::FIRST)..).take_while(|((c, _), _)| *c == f.channel).map(|((_, p), v)| (p.name(), *v)).collect();
+            let get = |name: &str, home: f32| values.iter().find(|(n, _)| *n == name).map_or(home, |(_, v)| *v).clamp(0.0, 1.0);
+            let dimmed_by_colors = crate::show::virtual_intensity(mode);
+            let intensity = if dimmed_by_colors { get(Param::INTENSITY.name(), 0.0) * master } else { 1.0 };
+            mode.render(
+                &f.at,
+                |c| {
+                    let v = get(&c.name, crate::show::param::home(c));
+                    let v = if c.attribute == Attribute::Intensity {
+                        v * master
+                    } else if dimmed_by_colors && crate::show::is_emitter(c.attribute) {
+                        v * intensity
+                    } else {
+                        v
+                    };
+                    // To a millionth: 0.7 as typed (an f32 0.699999988)
+                    // is level 179, not 178.
+                    (v as f64 * 1e6).round() / 1e6
+                },
+                &mut wire,
+            );
+            if let Some((universe, _)) = f.dmx() {
+                out.universes.entry(universe).or_insert([0; 512]);
             }
         }
+        for (universe, slot, v) in wire.dmx {
+            out.universes.entry(universe).or_insert([0; 512])[slot] = v;
+        }
+        out.osc = wire.osc;
+        out.midi = wire.midi;
         out
     }
+}
+
+/// What is on stage, as sent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rendered {
+    /// Levels by universe, numbered from 1.
+    pub universes: BTreeMap<u16, [u8; 512]>,
+    /// (host, port, address, value).
+    pub osc: Vec<(String, u16, String, f32)>,
+    /// (MIDI output, message).
+    pub midi: Vec<(String, Vec<u8>)>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::show::{FixtureKind, Moves};
+    use crate::show::Moves;
+    use crate::show::tests::add;
 
     fn rig() -> Show {
         let mut show = Show::default();
-        show.add_fixtures(FixtureKind::Dimmer, 2, 1, 1, 1).unwrap();
-        show.add_fixtures(FixtureKind::Rgb, 1, 11, 1, 10).unwrap();
+        add(&mut show, "airsplice/dimmer", 2, 1, 1, 1);
+        add(&mut show, "airsplice/rgb", 1, 11, 1, 10);
         show
     }
 
@@ -434,13 +467,13 @@ mod tests {
         (e.look(show, now)[&key] * 1000.0).round() / 1000.0
     }
 
-    const I1: Key = (1, Param::Intensity);
-    const I2: Key = (2, Param::Intensity);
+    const I1: Key = (1, Param::INTENSITY);
+    const I2: Key = (2, Param::INTENSITY);
 
     #[test]
     fn values_track_until_a_cue_changes_them() {
         let mut show = rig();
-        show.cues = vec![cue(1, 0.0, &[(1, Param::Intensity, 0.5), (2, Param::Intensity, 1.0)]), cue(2, 0.0, &[(1, Param::Intensity, 0.2)]), cue(3, 0.0, &[])];
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5), (2, Param::INTENSITY, 1.0)]), cue(2, 0.0, &[(1, Param::INTENSITY, 0.2)]), cue(3, 0.0, &[])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
         e.go(&show, 1.0);
@@ -449,13 +482,13 @@ mod tests {
         e.go(&show, 2.0);
         assert_eq!(at(&e, &show, 2.0, I1), 0.2, "into cue 3, which changes nothing");
         assert_eq!(e.go(&show, 3.0), None, "the end of the list");
-        assert_eq!(e.source(&show, (11, Param::Red)), Source::Home);
+        assert_eq!(e.source(&show, (11, Param::RED)), Source::Home);
     }
 
     #[test]
     fn go_fades_from_what_is_on_stage_even_mid_fade() {
         let mut show = rig();
-        show.cues = vec![cue(1, 2.0, &[(1, Param::Intensity, 1.0)]), cue(2, 4.0, &[(1, Param::Intensity, 0.0)])];
+        show.cues = vec![cue(1, 2.0, &[(1, Param::INTENSITY, 1.0)]), cue(2, 4.0, &[(1, Param::INTENSITY, 0.0)])];
         let mut e = Engine::new();
         assert_eq!(e.go(&show, 10.0), Some(CueNumber::whole(1)));
         assert_eq!(at(&e, &show, 11.0, I1), 0.5, "halfway through a 2 s fade");
@@ -471,7 +504,7 @@ mod tests {
     #[test]
     fn back_and_release_return_in_back_time_without_skipping() {
         let mut show = rig();
-        show.cues = vec![cue(1, 0.0, &[(1, Param::Intensity, 0.4)]), cue(2, 0.0, &[(1, Param::Intensity, 1.0)])];
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.4)]), cue(2, 0.0, &[(1, Param::INTENSITY, 1.0)])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
         e.go(&show, 0.0);
@@ -489,7 +522,7 @@ mod tests {
     #[test]
     fn a_follow_goes_on_by_itself() {
         let mut show = rig();
-        show.cues = vec![Cue { follow: Some(2.0), ..cue(1, 1.0, &[]) }, cue(2, 1.0, &[(2, Param::Intensity, 1.0)])];
+        show.cues = vec![Cue { follow: Some(2.0), ..cue(1, 1.0, &[]) }, cue(2, 1.0, &[(2, Param::INTENSITY, 1.0)])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
         assert!(e.is_busy(1.5), "waiting for the follow after the fade");
@@ -505,8 +538,8 @@ mod tests {
     #[test]
     fn clip_and_control_snap_while_intensity_fades() {
         let mut show = Show::default();
-        show.add_fixtures(FixtureKind::Player, 1, 1, 1, 1).unwrap();
-        show.cues = vec![cue(1, 4.0, &[(1, Param::Clip, 3.0 / 255.0), (1, Param::Intensity, 1.0)])];
+        add(&mut show, crate::show::library::PLAYER, 1, 1, 1, 1);
+        show.cues = vec![cue(1, 4.0, &[(1, Param::CLIP, 3.0 / 255.0), (1, Param::INTENSITY, 1.0)])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
         let u = e.universes(&show, 1.0)[&1];
@@ -516,7 +549,7 @@ mod tests {
     #[test]
     fn the_programmer_is_on_stage_over_playback_until_cleared() {
         let mut show = rig();
-        show.cues = vec![cue(1, 0.0, &[(1, Param::Intensity, 0.5)])];
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
         e.programmer.insert(I1, 0.9);
@@ -528,7 +561,7 @@ mod tests {
     #[test]
     fn recording_inserts_after_the_active_cue_and_later_cues_keep_their_looks() {
         let mut show = rig();
-        show.cues = vec![cue(1, 0.0, &[(1, Param::Intensity, 0.5)]), cue(2, 0.0, &[(2, Param::Intensity, 1.0)])];
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)]), cue(2, 0.0, &[(2, Param::INTENSITY, 1.0)])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
         let cue2 = tracked(&show, Some(CueNumber::whole(2)));
@@ -539,7 +572,7 @@ mod tests {
         assert!(e.programmer.is_empty());
         assert_eq!(at(&e, &show, 0.0, I1), 0.8, "the stage does not change");
         assert_eq!(tracked(&show, Some(CueNumber::whole(2))), cue2, "cue 2 still looks the same");
-        assert_eq!(show.cues[2].moves[&1][&Param::Intensity], 0.5, "cue 2 now holds what it relied on");
+        assert_eq!(show.cues[2].moves[&1][&Param::INTENSITY], 0.5, "cue 2 now holds what it relied on");
         // At the end of the list: the next whole number.
         e.go(&show, 1.0);
         e.programmer.insert(I2, 0.3);
@@ -553,7 +586,7 @@ mod tests {
     #[test]
     fn recording_after_another_cue_leaves_the_stage_alone() {
         let mut show = rig();
-        show.cues = vec![cue(1, 0.0, &[(1, Param::Intensity, 0.5)]), cue(2, 0.0, &[(2, Param::Intensity, 1.0)]), cue(3, 0.0, &[])];
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)]), cue(2, 0.0, &[(2, Param::INTENSITY, 1.0)]), cue(3, 0.0, &[])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
         let cue3 = tracked(&show, Some(CueNumber::whole(3)));
@@ -562,7 +595,7 @@ mod tests {
         let n = e.record(&mut show, Some(CueNumber::whole(2))).unwrap();
         assert_eq!(n.to_string(), "2.5");
         assert_eq!(show.cues.iter().map(|c| c.number.to_string()).collect::<Vec<_>>(), ["1", "2", "2.5", "3"]);
-        assert_eq!(show.cues[2].moves[&1][&Param::Intensity], 0.8);
+        assert_eq!(show.cues[2].moves[&1][&Param::INTENSITY], 0.8);
         assert_eq!(tracked(&show, Some(n))[&I2], 1.0, "it tracks on from cue 2");
         assert_eq!(tracked(&show, Some(CueNumber::whole(3))), cue3, "cue 3 keeps its look");
         assert_eq!(e.active(), Some(CueNumber::whole(1)));
@@ -583,7 +616,7 @@ mod tests {
     #[test]
     fn updating_and_deleting_keep_later_looks_too() {
         let mut show = rig();
-        show.cues = vec![cue(1, 0.0, &[(1, Param::Intensity, 0.5)]), cue(2, 0.0, &[(2, Param::Intensity, 1.0)]), cue(3, 0.0, &[])];
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)]), cue(2, 0.0, &[(2, Param::INTENSITY, 1.0)]), cue(3, 0.0, &[])];
         let mut e = Engine::new();
         assert!(e.update(&mut show, None).is_err(), "no active cue");
         e.go(&show, 0.0);
@@ -608,19 +641,19 @@ mod tests {
     #[test]
     fn channels_are_added_to_a_cue_that_is_not_playing() {
         let mut show = rig();
-        show.cues = vec![cue(1, 0.0, &[(1, Param::Intensity, 0.5)]), cue(2, 0.0, &[(1, Param::Intensity, 0.2)]), cue(3, 0.0, &[])];
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)]), cue(2, 0.0, &[(1, Param::INTENSITY, 0.2)]), cue(3, 0.0, &[])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
         let cue3 = tracked(&show, Some(CueNumber::whole(3)));
         // Channel 2 at 60% into cue 2, while cue 1 plays.
         e.programmer.insert(I2, 0.6);
         assert_eq!(e.update(&mut show, Some(CueNumber::whole(2))).unwrap(), CueNumber::whole(2));
-        assert_eq!(show.cues[1].moves[&2][&Param::Intensity], 0.6);
+        assert_eq!(show.cues[1].moves[&2][&Param::INTENSITY], 0.6);
         assert_eq!(e.active(), Some(CueNumber::whole(1)), "still on cue 1");
         assert_eq!(at(&e, &show, 0.0, I2), 0.6, "what was set stays on stage until cleared");
         e.programmer.clear();
         assert_eq!(at(&e, &show, 0.0, I2), 0.0, "cue 1 has no channel 2");
-        assert_eq!(show.cues[2].moves[&2][&Param::Intensity], 0.0, "cue 3 holds what it relied on");
+        assert_eq!(show.cues[2].moves[&2][&Param::INTENSITY], 0.0, "cue 3 holds what it relied on");
         assert_eq!(tracked(&show, Some(CueNumber::whole(3)))[&I1], cue3[&I1]);
         // Into the active cue: on stage at once.
         e.programmer.insert(I2, 0.4);
@@ -658,12 +691,12 @@ mod tests {
     #[test]
     fn dmx_levels_follow_the_patch_master_and_blackout() {
         let mut show = rig();
-        show.add_fixtures(FixtureKind::MovingHead, 1, 21, 2, 1).unwrap();
+        add(&mut show, "airsplice/moving-head", 1, 21, 2, 1);
         let mut e = Engine::new();
         e.programmer.insert(I1, 1.0);
-        e.programmer.insert((11, Param::Intensity), 0.5);
-        e.programmer.insert((11, Param::Green), 0.5);
-        e.programmer.insert((21, Param::Pan), 0.75);
+        e.programmer.insert((11, Param::INTENSITY), 0.5);
+        e.programmer.insert((11, Param::GREEN), 0.5);
+        e.programmer.insert((21, Param::PAN), 0.75);
         let u = e.universes(&show, 0.0);
         assert_eq!((u[&1][0], u[&1][1]), (255, 0));
         assert_eq!(&u[&1][9..12], &[128, 64, 128], "an RGB fixture's intensity scales its colors");

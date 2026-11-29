@@ -11,21 +11,27 @@ impl Console {
         let tiles = self.show.patch.iter().map(|f| {
             let channel = f.channel;
             let selected = self.selected.contains(&channel);
-            let get = |p: Param| look.get(&(channel, p)).copied().unwrap_or(p.home());
-            let intensity = get(Param::Intensity);
-            let source = self.source((channel, Param::Intensity));
-            let color_source = [Param::Red, Param::Green, Param::Blue, Param::White, Param::Pan, Param::Tilt, Param::Clip, Param::Control, Param::Volume]
-                .into_iter()
-                .filter(|p| f.kind.params().contains(p))
-                .map(|p| self.source((channel, p)))
-                .find(|s| *s != Source::Home);
+            // The first control doing each shared parameter's job.
+            let first = |p: Param| self.targets(channel, p).first().copied();
+            let info = |p: Param| first(p).and_then(|t| self.show.info(channel, t));
+            let get = |p: Param, home: f32| first(p).and_then(|t| look.get(&(channel, t)).copied()).unwrap_or(home);
+            let intensity = get(Param::INTENSITY, 0.0);
+            let source = first(Param::INTENSITY).map_or(Source::Home, |t| self.source((channel, t)));
+            // Where the rest comes from, for the dot under the level.
+            let color_source = self.show.params(f).into_iter().filter(|i| i.attribute != airsplice_fixture::Attribute::Intensity).map(|i| self.source((channel, i.param))).find(|s| *s != Source::Home);
             let level = (intensity * 100.0).round() as u32;
-            let detail = match f.kind {
-                FixtureKind::MovingHead => Some(format!("P {} T {}", Param::Pan.format(get(Param::Pan)), Param::Tilt.format(get(Param::Tilt)))),
-                FixtureKind::Player => Some(format!("Clip {}", Param::Clip.format(get(Param::Clip)))),
+            let detail = match (info(Param::PAN), info(Param::TILT), info(Param::CLIP)) {
+                (Some(pan), Some(tilt), _) => Some(format!("P {} T {}", pan.format(get(Param::PAN, pan.home)), tilt.format(get(Param::TILT, tilt.home)))),
+                (_, _, Some(clip)) => Some(format!("Clip {}", clip.format(get(Param::CLIP, 0.0)))),
                 _ => None,
             };
-            let swatch = f.kind.has_color().then(|| color_of([get(Param::Red), get(Param::Green), get(Param::Blue), get(Param::White)]));
+            let has_color = self.has_color(channel);
+            let swatch = has_color.then(|| {
+                match self.shown_rgb_of(channel) {
+                    Some([r, g, b]) => color_of([r, g, b, 0.0]),
+                    None => color_of([1.0, 1.0, 1.0, 0.0]),
+                }
+            });
             div()
                 .id(("tile", channel as usize))
                 .debug_selector(move || format!("tile {channel}"))
@@ -69,7 +75,7 @@ impl Console {
                         .gap(px(4.))
                         .when_some(swatch, |el, c| el.child(div().w(px(18.)).h(px(6.)).rounded_full().bg(c)))
                         .when_some(detail, |el, d| el.child(one_line(div().text_xs().text_color(color_source.map_or(Theme::text_placeholder(), source_color))).child(d)))
-                        .when_some(color_source.filter(|_| f.kind.has_color()), |el, s| el.child(div().size(px(5.)).rounded_full().bg(source_color(s)))),
+                        .when_some(color_source.filter(|_| has_color), |el, s| el.child(div().size(px(5.)).rounded_full().bg(source_color(s)))),
                 )
         }).collect::<Vec<_>>();
         div()

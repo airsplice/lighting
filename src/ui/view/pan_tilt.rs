@@ -4,9 +4,9 @@ use super::*;
 
 impl Console {
     pub(super) fn render_pan_tilt(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let pan = self.shown_value(Param::Pan).unwrap_or(0.5);
-        let tilt = self.shown_value(Param::Tilt).unwrap_or(0.5);
-        let manual = self.param_color(Param::Pan) == Theme::error() || self.param_color(Param::Tilt) == Theme::error();
+        let pan = self.shown_value(Param::PAN).unwrap_or(0.5);
+        let tilt = self.shown_value(Param::TILT).unwrap_or(0.5);
+        let manual = self.is_manual(Param::PAN) || self.is_manual(Param::TILT);
         let ring = if manual { Theme::error() } else { Theme::accent() };
         let dragging = self.pointer.drag == Some(Drag::PanTilt);
         let line = || div().absolute().bg(Theme::border_variant());
@@ -53,7 +53,7 @@ impl Console {
             }));
         let labeled = |p: Param, cx: &mut Context<Self>| {
             let v = self.shown_value(p).unwrap_or(0.5);
-            div().flex().items_center().gap(px(2.)).text_xs().child(div().text_color(Theme::text_muted()).child(p.label())).child(self.value_el(Field::Param(p), format!("{}%", p.typed(v)), self.param_color(p), 52., cx))
+            div().flex().items_center().gap(px(2.)).text_xs().child(div().text_color(Theme::text_muted()).child(p.name())).child(self.value_el(Field::Param(p), format!("{}%", self.info(p).typed(v)), self.param_color(p), 52., cx))
         };
         div()
             .flex()
@@ -61,12 +61,12 @@ impl Console {
             .gap(px(6.))
             .child(div().flex().items_center().justify_between().child(div().text_xs().text_color(Theme::text_muted()).child("Position")).child(
                 button("pt-center", "Center", None, Tone::Plain, true).h(px(20.)).text_xs().on_click(cx.listener(|this, _, _, cx| {
-                    this.set_param(Param::Pan, 0.5, cx);
-                    this.set_param(Param::Tilt, 0.5, cx);
+                    this.set_param(Param::PAN, 0.5, cx);
+                    this.set_param(Param::TILT, 0.5, cx);
                 })),
             ))
             .child(pad)
-            .child(div().flex().items_center().justify_between().child(labeled(Param::Pan, cx)).child(labeled(Param::Tilt, cx)))
+            .child(div().flex().items_center().justify_between().child(labeled(Param::PAN, cx)).child(labeled(Param::TILT, cx)))
             .child(div().text_xs().text_color(Theme::text_placeholder()).child("Drag the handle. Hold Shift for fine moves."))
     }
 }

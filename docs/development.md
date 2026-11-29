@@ -16,7 +16,9 @@ cargo run --release
 The Rust version is pinned in `rust-toolchain.toml`. On macOS GPUI's
 shaders compile at launch, so the Xcode command line tools are enough.
 MIDI Show Control out needs macOS for now; elsewhere the console builds
-and runs without it. It has been built and tested on macOS only.
+and runs without it. It has been built and tested on macOS, and built and tested on Linux in airsplice-player's Docker image. USB DMX
+interfaces and MIDI fixtures use termios and CoreMIDI on macOS, termios and
+the ALSA sequencer on Linux, and Win32 on Windows.
 
 ## Before a push
 
@@ -29,6 +31,19 @@ cargo clippy --locked --all-targets -- -D warnings
 
 A change to airsplice-player's `crates/file` also needs that repository's
 gates.
+
+## The Open Fixture Library
+
+```sh
+cargo run -p airsplice-fixture --example ofl            # download and convert
+cargo run -p airsplice-fixture --example ofl -- --from download.ofl
+```
+
+downloads the Open Fixture Library (or reads a downloaded bundle) and
+converts it into `crates/fixture/library/ofl.json.z`, the fixture types
+the console ships with; it reports any mode it could not convert. The
+same download always gives the same file. OFL's own JSON can change
+without notice, so it is converted here and never read live.
 
 ## Releases
 

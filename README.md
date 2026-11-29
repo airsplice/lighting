@@ -3,8 +3,9 @@
 A cue-based lighting console with a Zed-style UI, built on GPUI like
 [airsplice-player](../airsplice-player). It works the way Eos and grandMA
 do (channels, a tracking cue list, GO and BACK) and is meant to be easy to
-start with. It sends DMX over Art-Net or sACN, plus OSC and MIDI Show Control
-from cues.
+start with. It sends DMX over Art-Net, sACN or a USB interface, drives
+fixtures that take OSC or MIDI, and sends OSC and MIDI Show Control from
+cues.
 
 ```sh
 cargo run --release
@@ -16,21 +17,44 @@ On an empty show the console offers **Open the demo show**: a small rig
 ## How it works
 
 **Patch.** Each fixture gets a channel number, the number you work with, and
-a universe and address where it listens. In the Patch tab, pick a type, how
-many, the first channel and the first address, then **Add**. Fixtures are
-numbered and addressed one after another. Names, universes and addresses can
-be typed over, and overlapping addresses are flagged.
+where it listens. In the Patch tab, find its type by name in the library,
+pick a mode, how many, the first channel and where they go, then **Add**.
+Fixtures are numbered and addressed one after another. Names and where they
+listen can be typed over, and overlapping DMX addresses are flagged.
 
-| Type | DMX channels |
-|------|--------------|
-| Dimmer | Intensity |
-| RGB LED | Red, Green, Blue (intensity scales them) |
-| RGB LED with dimmer | Intensity, Red, Green, Blue |
-| RGBW LED | Red, Green, Blue, White (intensity scales them) |
-| Moving head | Pan, Pan fine, Tilt, Tilt fine, Intensity, Red, Green, Blue |
-| AirSplice Player | Clip, Control, Intensity, Volume |
+The library has:
 
-Universes count from 1, as on desks: universe 1 is Art-Net 0 and sACN 1.
+| Types | From |
+|-------|------|
+| Dimmer, RGB LED, RGB LED with dimmer, RGBW LED, Moving head, AirSplice Player | built in |
+| 656 fixtures from 138 manufacturers | the [Open Fixture Library](https://open-fixture-library.org) (MIT licence), shipped with the console |
+| GDTF files | **Import GDTF**: the format manufacturers publish |
+| Your own | **New type**, the fixture editor |
+
+A fixture listens on DMX (a universe and address), OSC (a host and port) or
+MIDI (an output and channel), as its mode says. Universes count from 1, as
+on desks: universe 1 is Art-Net 0 and sACN 1. An RGB or RGBW LED with no
+dimmer of its own gets an Intensity that scales its colors. Patching the
+AirSplice Player needs Control, Intensity and Volume switched on in the
+player's DMX settings, with a one-channel clip select.
+
+**Fixture editor.** For fixtures no library has, or to change one: a type
+has a manufacturer, a model and modes. A mode speaks DMX, OSC or MIDI and
+lists its controls:
+
+| Protocol | A control is |
+|----------|--------------|
+| DMX | a channel from the address, 8, 16 or 24 bit (coarse first) |
+| OSC | an address, sent a float from a minimum (level 0) to a maximum (level 1) |
+| MIDI | a control change, note, program change or pitch bend |
+
+Each control says what it does (intensity, red, pan, gobo and so on), its
+default, and for DMX and MIDI, named ranges ("Strobe slow to fast"). Click a
+fixture's type in the patch to edit it. The console's own and the Open
+Fixture Library's types are edited as a copy, which the fixture's type moves
+onto; cues keep their values, and follow a control that is renamed. Types
+made or imported are kept in the configuration folder, beside the working
+show.
 
 **Live.** Every channel is a tile showing its intensity. Click to select,
 shift-click to add to the selection, then use the programmer on the right.
@@ -47,9 +71,15 @@ a desk's keypad (`5` `0` Enter is 50%).
 - **Position:** a pad for pan and tilt. Drag the handle to move it from
   where it is (hold Shift for fine moves), or click elsewhere on the pad to
   jump there. Up is more tilt. Center points the head straight.
-- **Named ranges:** a channel whose fixture names its ranges, such as the
-  AirSplice Player's Control, has a button for each (Loop, Pause, Stop, and
-  so on), which sets the middle of the range.
+- **Named ranges:** a control whose type names its ranges, such as the
+  AirSplice Player's Control or a gobo wheel, has a button for each (Loop,
+  Pause, Stop, and so on), which sets the middle of the range.
+- **Everything else** a fixture has (zoom, focus, a strobe) has a slider.
+
+Intensity, color, pan and tilt act on every selected fixture that has them,
+whatever its type calls them: one Intensity dims a dimmer's "Dimmer" and an
+LED's "Intensity" together, and color reaches every pixel of a bar. Color
+on a fixture with cyan, magenta and yellow filters sets those.
 
 Values are colored as on Eos:
 
@@ -102,9 +132,9 @@ ALL_OFF and RESET take none; FIRE takes a macro number.
 **Playback.** GO fades from whatever is on stage (even mid-fade) to the next
 cue. BACK returns to the cue before in one second, sending no triggers.
 Release fades the cue list out. The master scales every intensity, and
-Blackout takes them to zero. Position and color hold. Clip and Control snap
-to their new values at the start of a fade, as desks do with a media
-server's channels.
+Blackout takes them to zero. Position and color hold. Clip and Control, color
+and gobo wheels, macros and effects snap to their new values at the start of
+a fade, as desks do.
 
 ## Keys
 
@@ -135,7 +165,10 @@ Set in Settings (Cmd-,):
 - **DMX:** Art-Net or sACN, 40 times a second. Leave **Send to** empty to
   broadcast Art-Net on every network this computer is on, or to send sACN to
   each universe's multicast group. Type an IP address (optionally with a
-  port) to send to one node.
+  port) to send to one node. Or a USB interface, for one universe: **USB
+  Pro** for an Enttec DMX USB Pro or an interface speaking its protocol
+  (DMXking and others), **Open DMX** for an FTDI Open DMX cable.
+- **OSC and MIDI fixtures** are sent a control's value when it changes.
 - **OSC:** the host and port each cue's messages go to (default
   127.0.0.1:8000).
 - **MIDI Show Control:** the device ID (127, the default, reaches every
@@ -176,8 +209,15 @@ The format is described in [docs/file-format.md](docs/file-format.md).
 
 - One cue list, with one fade time per cue (no split up and down times).
 - No undo.
-- MIDI out is macOS only for now.
-- The fixture library is fixed; there is no fixture editor yet.
+- MIDI Show Control out is macOS only for now. MIDI fixtures work on macOS,
+  Linux (ALSA) and Windows.
+- USB DMX interfaces and MIDI fixtures have been tested against pseudo
+  terminals and virtual MIDI ports, not real hardware. An Open DMX cable's
+  break timing comes from the OS, so a busy computer can make fixtures
+  flicker, as in other software. A USB interface sends one universe.
+- GDTF: only a mode's first DMX address is read; a fixture that takes a
+  second address (multi-break) loses those channels, and says so.
+- Serial ports and MIDI out on Windows have been type-checked, not run.
 - Typed fields add and delete at the end only (no cursor movement).
 - Channels are selected with the mouse; there is no command line yet.
 

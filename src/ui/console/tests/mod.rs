@@ -4,6 +4,7 @@
 
 mod cues;
 mod files;
+mod library;
 mod patch;
 mod playback;
 mod programmer;

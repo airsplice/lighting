@@ -10,9 +10,9 @@ back.
 ```yaml
 version: 1
 lighting:
-  version: 1               # the lighting section's version
+  version: 2               # the lighting section's version
   output:
-    protocol: artnet       # or sacn
+    protocol: artnet       # sacn, usb_pro or open_dmx
     osc_host: 127.0.0.1
     osc_port: 8000
     msc_device: 127
@@ -20,28 +20,46 @@ lighting:
   patch:
   - channel: 21
     name: Spot 1
-    kind: moving_head      # dimmer, rgb, rgb_dimmer, rgbw, moving_head, player
-    universe: 1
-    address: 141
+    type: airsplice/moving-head
+    mode: 8 channels
+    at:
+      dmx:
+        universe: 1
+        address: 141
   cues:
   - number: 2.5
     label: Night
     fade: 5                # seconds
     follow: 2              # seconds after it starts, optional
     moves:                 # only what the cue changes, 0 to 1
-      21: {intensity: 0.8, pan: 0.35, tilt: 0.6}
+      21: {Intensity: 0.8, Pan: 0.35, Tilt: 0.6}
     osc: /airsplice/clip/2
     msc: GO 2
+  types:
+  - key: airsplice/moving-head
+    manufacturer: ''
+    model: Moving head
+    modes:
+    - name: 8 channels
+      protocol: dmx
+      controls:
+      - {name: Pan, attribute: pan, dmx: [1, 2], default: 0}
+      - {name: Tilt, attribute: tilt, dmx: [3, 4], default: 0}
+      - {name: Intensity, attribute: intensity, dmx: [5], default: 0}
+      - {name: Red, attribute: red, dmx: [6], default: 0}
+      - {name: Green, attribute: green, dmx: [7], default: 0}
+      - {name: Blue, attribute: blue, dmx: [8], default: 0}
 ```
 
 ## `lighting`
 
 | Key | Meaning |
 |---|---|
-| `version` | the section's version, 1 |
+| `version` | the section's version, 2 |
 | `output` | where DMX, OSC and MIDI Show Control go |
 | `patch` | the fixtures, by channel |
 | `cues` | the cues, in order |
+| `types` | the fixture types the patch uses |
 
 The section's `version` changes only when one of its keys changes meaning
 or shape; adding an optional key does not change it. A show from a newer
@@ -52,8 +70,10 @@ one is version 1.
 
 | Key | Meaning |
 |---|---|
-| `protocol` | `artnet` or `sacn` |
-| `dmx_host` | an IP address (optionally with a port) to send DMX to; absent to broadcast Art-Net or multicast sACN |
+| `protocol` | `artnet`, `sacn`, `usb_pro` (an Enttec DMX USB Pro or an interface speaking its protocol) or `open_dmx` (an FTDI Open DMX cable) |
+| `dmx_host` | an IP address (optionally with a port) to send Art-Net or sACN to; absent to broadcast Art-Net or multicast sACN |
+| `usb_port` | the USB interface's serial port |
+| `usb_universe` | the universe the USB interface sends; absent for 1 |
 | `osc_host`, `osc_port` | where cues' OSC goes |
 | `msc_device` | 0 to 111, or 127 for every device |
 | `msc_format` | `lighting`, `video` or `all` |
@@ -64,9 +84,9 @@ one is version 1.
 |---|---|
 | `channel` | the number the designer works with |
 | `name` | the fixture's name |
-| `kind` | `dimmer`, `rgb`, `rgb_dimmer`, `rgbw`, `moving_head` or `player` |
-| `universe` | from 1, as desks count (Art-Net 0, sACN 1) |
-| `address` | 1 to 512 |
+| `type` | its type's `key`, among `types` |
+| `mode` | the name of one of its type's modes |
+| `at` | where it listens: `dmx` with `universe` (from 1, as desks count: Art-Net 0, sACN 1) and `address` (1 to 512); `osc` with `host` and `port`; or `midi` with `port` (a MIDI output's name) and `channel` (1 to 16) |
 
 ### `cues`
 
@@ -76,14 +96,44 @@ one is version 1.
 | `label` | optional |
 | `fade` | seconds to fade into the cue |
 | `follow` | seconds after the cue starts that the next goes by itself; optional |
-| `moves` | by channel, the values the cue changes, 0 to 1: `intensity`, `red`, `green`, `blue`, `white`, `pan`, `tilt`, `clip`, `control`, `volume` |
+| `moves` | by channel, the values the cue changes, 0 to 1, by the name of the fixture's control (`Intensity`, `Red`, `Gobo wheel`) |
 | `osc` | OSC messages sent when the cue goes, separated by `;` |
 | `msc` | a MIDI Show Control command sent when the cue goes |
 
 A cue holds only what it changes; every other value carries on from the
-cues before it.
+cues before it. A fixture with colors and no dimmer of its own also has an
+`Intensity`, which scales its colors.
+
+### `types`
+
+The fixture types the patch uses, written out so the show opens without
+the library it was made with. They are `crates/fixture`'s types:
+
+| Key | Meaning |
+|---|---|
+| `key` | unique: `airsplice/...` for the console's own types, `ofl/<manufacturer>/<fixture>` for the Open Fixture Library's, `gdtf/<file>` for imported ones, `own/<id>` for those made here |
+| `manufacturer`, `model` | its name |
+| `modes` | each with a `name`, a `protocol` (`dmx`, `osc` or `midi`) and its `controls` |
+
+A control has a `name` (unique in its mode), an `attribute` (what it does:
+`intensity`, `red`, `pan`, `gobo` and so on), its address, a `default` and
+optional `ranges`. Its address is one of:
+
+| Key | Meaning |
+|---|---|
+| `dmx` | channels from the fixture's address (1 is the address itself), coarse first: one for 8 bit, two for 16, three for 24 |
+| `osc` | `path`, and the float sent at level 0 (`min`) and 1 (`max`) |
+| `midi` | `{cc: n}`, `{note: n}`, `program` or `pitch`, on the fixture's channel |
+
+`default` and each range's `from` and `to` are in the control's own steps
+(0 to 255 for an 8-bit channel). A range also has a `label`.
 
 ## Older shows
+
+Version 1 sections patched a fixed `kind` (`dimmer`, `rgb`, `rgb_dimmer`,
+`rgbw`, `moving_head` or `player`) at a `universe` and `address`, and
+named cue values in lower case (`intensity`). They open with each kind as
+the console's own type for it, and are saved as version 2.
 
 Shows saved as `.airlight` (JSON) by the console before its first release
 still open. Saving one writes an `.airsplice` file.

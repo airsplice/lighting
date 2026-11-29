@@ -59,8 +59,8 @@ fn master_and_blackout_scale_intensity_only(cx: &mut gpui::TestAppContext) {
     with_demo(&view, cx);
     view.update(cx, |c, cx| {
         c.selected = [1, 21].into();
-        c.set_param(Param::Intensity, 1.0, cx);
-        c.set_param(Param::Pan, 1.0, cx);
+        c.set_param(Param::INTENSITY, 1.0, cx);
+        c.set_param(Param::PAN, 1.0, cx);
         c.set_master(0.5, cx);
     });
     // Spot 1 is at 141: pan, pan fine, tilt, tilt fine, intensity.
@@ -89,7 +89,7 @@ fn set_levels_by_hand_and_record_them_as_a_cue(cx: &mut gpui::TestAppContext) {
     view.read_with(cx, |c, _| {
         assert_eq!(c.engine.active(), Some(CueNumber::whole(4)), "after cue 3, the active one");
         assert!(c.engine.programmer.is_empty());
-        assert_eq!(c.show.cues.last().unwrap().moves[&11][&Param::Blue], 1.0);
+        assert_eq!(c.show.cues.last().unwrap().moves[&11][&Param::BLUE], 1.0);
         assert_eq!(c.cue_selected, Some(CueNumber::whole(4)), "the new cue is ready to name");
     });
     assert_eq!(dmx(&view, cx, 123), 255, "the stage did not change");
@@ -99,7 +99,7 @@ fn set_levels_by_hand_and_record_them_as_a_cue(cx: &mut gpui::TestAppContext) {
     // Update adds to the active cue.
     click(cx, "tile 1", Modifiers::none());
     cx.simulate_keystrokes("o secondary-u");
-    assert_eq!(view.read_with(cx, |c, _| c.show.cues.last().unwrap().moves[&1][&Param::Intensity]), 0.0);
+    assert_eq!(view.read_with(cx, |c, _| c.show.cues.last().unwrap().moves[&1][&Param::INTENSITY]), 0.0);
 }
 
 #[gpui::test]
@@ -112,7 +112,7 @@ fn record_goes_after_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("4 0 enter secondary-r");
     view.read_with(cx, |c, _| {
         assert_eq!(c.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>(), ["1", "2", "2.5", "3"]);
-        assert_eq!(c.show.cues[2].moves[&1][&Param::Intensity], 0.4);
+        assert_eq!(c.show.cues[2].moves[&1][&Param::INTENSITY], 0.4);
         assert_eq!(c.cue_selected.map(|n| n.to_string()), Some("2.5".into()), "the new cue is open");
         assert_eq!(c.engine.active(), None, "nothing went on stage");
     });
@@ -139,7 +139,7 @@ fn channels_are_added_to_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext)
     cx.simulate_keystrokes("5 0 enter");
     click(cx, "update", Modifiers::none());
     view.read_with(cx, |c, _| {
-        assert_eq!(c.show.cues[1].moves[&11][&Param::Intensity], 0.5);
+        assert_eq!(c.show.cues[1].moves[&11][&Param::INTENSITY], 0.5);
         assert_eq!(c.engine.active(), Some(CueNumber::whole(1)), "cue 1 still plays");
         assert_eq!(c.engine.programmer.len(), 1, "what was set stays on stage");
         assert_eq!(c.notice.as_ref().map(|n| n.0.as_str()), Some("Updated cue 2. What you set stays on stage until you Clear."));
@@ -152,5 +152,5 @@ fn channels_are_added_to_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext)
     cx.simulate_keystrokes("secondary-backspace");
     click(cx, "tile 1", Modifiers::none());
     cx.simulate_keystrokes("2 0 enter secondary-u");
-    assert_eq!(view.read_with(cx, |c, _| c.show.cues[0].moves[&1][&Param::Intensity]), 0.2);
+    assert_eq!(view.read_with(cx, |c, _| c.show.cues[0].moves[&1][&Param::INTENSITY]), 0.2);
 }

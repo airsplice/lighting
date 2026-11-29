@@ -1,0 +1,15 @@
+[package]
+name = "airsplice-fixture"
+version = "0.1.0"
+edition = "2024"
+description = "Lighting fixture types (DMX, OSC and MIDI), the patch, looks, and importers for Open Fixture Library and GDTF files"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# GDTF files are zip archives of XML: inflate (pure Rust) and an XML tree
+# reader (pure Rust).
+miniz_oxide = "0.8.9"
+roxmltree = "0.20.0"

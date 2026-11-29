@@ -6,9 +6,10 @@ layers below it.
 | Layer | Path | Depends on | Does |
 |---|---|---|---|
 | UI | `src/ui/` | everything below, GPUI | the window: state, what the user does, drawing |
-| Output | `src/output/` | `show` | sends DMX, OSC and MIDI Show Control |
-| Playback | `src/engine.rs` | `show` | tracking, fades, GO and BACK, recording, DMX levels |
-| Show | `src/show/` | `airsplice-file` | the show itself, and its file |
+| Output | `src/output/` | `show` | sends DMX (network or USB), fixtures' OSC and MIDI, and cues' OSC and MIDI Show Control |
+| Playback | `src/engine.rs` | `show` | tracking, fades, GO and BACK, recording, what goes on the wire (DMX levels, OSC and MIDI values) |
+| Show | `src/show/` | `airsplice-file`, `crates/fixture` | the show itself, its fixture library, and its file |
+| Fixture types | `crates/fixture/` | nothing in this repository | fixture types (DMX, OSC and MIDI modes and their controls), the Open Fixture Library converted and bundled, GDTF import |
 
 Rules that hold the layers apart:
 
@@ -20,6 +21,9 @@ Rules that hold the layers apart:
 - The `.airsplice` file format belongs to airsplice-player's
   `crates/file`, shared by both tools; `show::file` only fills in the
   `lighting` section.
+- Fixture types (modes, controls, the Open Fixture Library and GDTF import)
+  are `crates/fixture`, which knows nothing of the console. `show::library`
+  adds the console's own types and keeps the ones made here.
 
 ## Threads
 
@@ -27,9 +31,11 @@ Rules that hold the layers apart:
 |---|---|
 | UI (GPUI's main thread) | the window, and a 25 ms ticker that advances playback (fades, follows), fires cue triggers and hands the DMX thread a new frame |
 | `dmx-out` | sends the last frame it was handed 40 times a second over Art-Net or sACN, as desks do, so receivers never time out; refreshes the network interface list every 2 s |
+| `dmx <port>` | with a USB interface: sends its universe about 40 times a second (a Pro message, or an Open DMX break, mark and frame), reopening the port every 2 s while it fails |
 
 OSC and MIDI Show Control are sent from the UI thread when a cue goes: one
-UDP datagram, or one MIDI message through a virtual CoreMIDI source.
+UDP datagram, or one MIDI message through a virtual CoreMIDI source. OSC and
+MIDI fixtures are sent from the UI thread too, each tick, only what changed.
 
 ## From a key press to the stage
 
@@ -45,11 +51,11 @@ UDP datagram, or one MIDI message through a virtual CoreMIDI source.
 
 | Module | Holds |
 |---|---|
-| `mod.rs` | `Show`: the patch, the cues and the output settings, and patching |
-| `param` | `Param`: what a fixture can do; how a value is typed and shown |
-| `library` | `FixtureKind`: each kind's DMX channels in order (`Slot`), and named ranges (`Range`) |
+| `mod.rs` | `Show`: the patch, the cues, the fixture types the patch uses and the output settings; patching, and each fixture's parameters |
+| `param` | `Param`: a control's name, copied freely; `Info`: how a control's values are typed, shown, faded and homed |
+| `library` | the console's own types (and the kinds of version 1 shows), and `Library`: searching them with the Open Fixture Library and the types made or imported here |
 | `cue_number` | `CueNumber`: 1, 2.5, 10.25, kept in thousandths so it sorts exactly |
-| `file` | reading and writing the `lighting` section of an `.airsplice` file; first-version JSON shows |
+| `file` | reading and writing the `lighting` section of an `.airsplice` file (version 2; version 1 read by giving each kind its type); first-version JSON shows |
 | `demo` | the demo show |
 
 ## Playback (`src/engine.rs`)
@@ -66,9 +72,12 @@ looks.
 
 | Module | Holds |
 |---|---|
-| `mod.rs` | `Output`: the DMX thread, destinations (broadcast, multicast, one host), OSC and MSC sending |
+| `mod.rs` | `Output`: the DMX thread, destinations (broadcast, multicast, one host), the USB interface, OSC and MIDI fixtures, cues' OSC and MSC |
 | `packets` | Art-Net, sACN, OSC and MSC packets, and parsing a cue's OSC and MSC text |
-| `midi` | the virtual CoreMIDI source on macOS; a stub elsewhere |
+| `midi` | the virtual CoreMIDI source on macOS for MSC; a stub elsewhere |
+| `midi_out` | MIDI outputs by name, for MIDI fixtures: CoreMIDI, the ALSA sequencer, WinMM |
+| `serial` | serial ports, at any speed, with break: termios (custom speeds through `IOSSIOSPEED` or `termios2`), Win32 |
+| `usb` | USB DMX interfaces on a thread each: the Enttec Pro protocol, and Open DMX |
 
 ## The UI (`src/ui/`)
 

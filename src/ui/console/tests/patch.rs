@@ -8,14 +8,18 @@ fn fixtures_are_patched_from_the_form(cx: &mut gpui::TestAppContext) {
     // Empty: the welcome offers to patch.
     click(cx, "welcome-patch-button", Modifiers::none());
     assert_eq!(view.read_with(cx, |c, _| c.view), View::Patch);
-    view.update(cx, |c, cx| c.set_add_kind(FixtureKind::Rgbw, cx));
+    // Found in the library by typing.
+    click(cx, "field-AddSearch", Modifiers::none());
+    cx.simulate_input("rgbw");
+    assert_eq!(view.read_with(cx, |c, _| c.add.found.first().map(|f| f.key.clone())).as_deref(), Some("airsplice/rgbw"));
+    click(cx, "library airsplice/rgbw", Modifiers::none());
     view.update(cx, |c, cx| c.start_editing(Field::AddCount, cx));
     cx.simulate_keystrokes("backspace 4 tab");
     view.update(cx, |c, cx| c.start_editing(Field::AddChannel, cx));
     cx.simulate_keystrokes("backspace 1 1 enter");
     view.update(cx, |c, cx| c.add_fixtures(cx));
     view.read_with(cx, |c, _| {
-        let at: Vec<_> = c.show.patch.iter().map(|f| (f.channel, f.address)).collect();
+        let at: Vec<_> = c.show.patch.iter().map(|f| (f.channel, f.dmx().unwrap().1)).collect();
         assert_eq!(at, [(11, 1), (12, 5), (13, 9), (14, 13)]);
         assert_eq!((c.add.channel, c.add.address), (15, 17), "the form moves on");
     });
@@ -26,7 +30,7 @@ fn fixtures_are_patched_from_the_form(cx: &mut gpui::TestAppContext) {
     // Beyond the universe is refused.
     view.update(cx, |c, cx| c.start_editing(Field::FixtureAddress(14), cx));
     cx.simulate_keystrokes("backspace backspace 5 1 2 enter");
-    assert_eq!(view.read_with(cx, |c, _| (c.show.fixture(14).unwrap().address, c.invalid)), (10, Some(Field::FixtureAddress(14))));
+    assert_eq!(view.read_with(cx, |c, _| (c.show.fixture(14).unwrap().dmx().unwrap().1, c.invalid)), (10, Some(Field::FixtureAddress(14))));
     view.update(cx, |c, cx| c.remove_fixture(14, cx));
     assert!(view.read_with(cx, |c, _| c.show.conflicts().is_empty()));
     // The DMX goes out for what is patched.
@@ -65,7 +69,7 @@ fn every_view_draws(cx: &mut gpui::TestAppContext) {
     with_demo(&view, cx);
     view.update(cx, |c, cx| {
         let mut show = Show::demo();
-        show.add_fixtures(FixtureKind::Player, 1, 101, 2, 1).unwrap();
+        crate::show::add(&mut show, crate::show::library::PLAYER, 1, 101, 2, 1);
         show.cues.push(Cue { number: CueNumber::whole(4), label: "A very long label that will not fit in the cue list at all".into(), follow: Some(2.0), ..Cue::default() });
         c.load_show(show);
         c.selected = [1, 11, 21, 101].into();
