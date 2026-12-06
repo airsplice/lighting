@@ -14,6 +14,11 @@ impl Console {
     }
 
     pub(super) fn render_patch(&self, cx: &mut Context<Self>) -> AnyElement {
+        // Each column's width, its heading's and its cells' alike.
+        const CHANNEL: f32 = 72.;
+        const TYPE: f32 = 180.;
+        const PLACE: f32 = 80.;
+        const STATUS: f32 = 84.;
         if self.editor.is_some() {
             return self.render_fixture_editor(cx);
         }
@@ -110,8 +115,11 @@ impl Console {
                 .children(library::note(t).map(|n| div().text_xs().text_color(Theme::warning()).child(n)))
                 .when(key.starts_with("ofl/"), |el| el.child(div().text_xs().text_color(Theme::text_placeholder()).child("From the Open Fixture Library (MIT licence)")))
         });
+        // A column's heading, on one line: its text measured on its own, so
+        // a test can tell it fits.
         let header = |text: &str, width: Option<f32>| {
-            let el = div().text_xs().text_color(Theme::text_placeholder()).child(text.to_string());
+            let (selector, column) = (format!("patch-heading {text}"), format!("patch-column {text}"));
+            let el = div().debug_selector(move || column.clone()).flex().text_xs().text_color(Theme::text_placeholder()).whitespace_nowrap().overflow_hidden().child(div().debug_selector(move || selector.clone()).flex_none().w_auto().child(text.to_string()));
             match width {
                 Some(w) => el.w(px(w)).flex_none(),
                 None => el.flex_1().min_w_0(),
@@ -134,12 +142,12 @@ impl Console {
                 let key = f.type_key.clone();
                 let place: Vec<AnyElement> = match &f.at {
                     Destination::Dmx { .. } => vec![
-                        div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureUniverse(channel), "", cx)).into_any_element(),
-                        div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureAddress(channel), "", cx)).into_any_element(),
+                        div().w(px(PLACE)).flex_none().child(self.field_el(Field::FixtureUniverse(channel), "", cx)).into_any_element(),
+                        div().w(px(PLACE)).flex_none().child(self.field_el(Field::FixtureAddress(channel), "", cx)).into_any_element(),
                     ],
                     Destination::Osc { .. } => vec![
-                        div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureHost(channel), "Host", cx)).into_any_element(),
-                        div().w(px(64.)).flex_none().child(self.field_el(Field::FixturePort(channel), "Port", cx)).into_any_element(),
+                        div().w(px(PLACE)).flex_none().child(self.field_el(Field::FixtureHost(channel), "Host", cx)).into_any_element(),
+                        div().w(px(PLACE)).flex_none().child(self.field_el(Field::FixturePort(channel), "Port", cx)).into_any_element(),
                     ],
                     Destination::Midi { port, .. } => {
                         // A click moves it to the next MIDI output.
@@ -147,7 +155,7 @@ impl Console {
                         let next = self.midi_ports.get(next).cloned();
                         vec![
                             pill(("midi-port", channel as usize), if port.is_empty() { "No output".to_string() } else { port.clone() }, false)
-                                .w(px(64.))
+                                .w(px(PLACE))
                                 .overflow_hidden()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(p) = next.clone() {
@@ -155,7 +163,7 @@ impl Console {
                                     }
                                 }))
                                 .into_any_element(),
-                            div().w(px(64.)).flex_none().child(self.field_el(Field::FixtureMidiChannel(channel), "", cx)).into_any_element(),
+                            div().w(px(PLACE)).flex_none().child(self.field_el(Field::FixtureMidiChannel(channel), "", cx)).into_any_element(),
                         ]
                     }
                 };
@@ -174,13 +182,13 @@ impl Console {
                     .border_b_1()
                     .border_color(Theme::border_variant())
                     .text_sm()
-                    .child(mono(channel.to_string()).w(px(48.)).flex_none())
+                    .child(mono(channel.to_string()).w(px(CHANNEL)).flex_none())
                     .child(div().flex_1().min_w_0().child(self.field_el(Field::FixtureName(channel), "No name", cx)))
                     .child(
                         div()
                             .id(("patch-type", channel as usize))
                             .debug_selector(move || format!("patch-type {channel}"))
-                            .w(px(180.))
+                            .w(px(TYPE))
                             .flex_none()
                             .cursor_pointer()
                             .hover(|s| s.text_color(Theme::text()))
@@ -191,7 +199,7 @@ impl Console {
                     .children(place)
                     .child(
                         div()
-                            .w(px(84.))
+                            .w(px(STATUS))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -269,18 +277,18 @@ impl Console {
                             .items_center()
                             .gap(px(10.))
                             .px(px(8.))
-                            .child(header("CHANNEL", Some(48.)))
+                            .child(header("CHANNEL", Some(CHANNEL)))
                             .child(header("NAME", None))
-                            .child(header("TYPE", Some(180.)))
+                            .child(header("TYPE", Some(TYPE)))
                             .map(|el| {
                                 // DMX fixtures' universe and address; others' host and port, or output and channel.
                                 if self.show.patch.iter().all(|f| f.dmx().is_some()) {
-                                    el.child(header("UNIVERSE", Some(64.))).child(header("ADDRESS", Some(64.)))
+                                    el.child(header("UNIVERSE", Some(PLACE))).child(header("ADDRESS", Some(PLACE)))
                                 } else {
-                                    el.child(header("WHERE", Some(138.)))
+                                    el.child(header("WHERE", Some(PLACE * 2. + 10.)))
                                 }
                             })
-                            .child(header("", Some(84.)))
+                            .child(header("", Some(STATUS)))
                             .child(div().w(px(24.)).flex_none()),
                     )
                     .when(self.show.patch.is_empty(), |el| el.child(div().px(px(8.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Nothing patched yet.")))

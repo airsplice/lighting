@@ -89,3 +89,21 @@ fn every_view_draws(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings").is_some());
 }
+
+#[gpui::test]
+fn the_patch_headings_fit_their_columns_on_one_line(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    view.update(cx, |c, cx| {
+        c.view = View::Patch;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for heading in ["CHANNEL", "TYPE", "UNIVERSE", "ADDRESS"] {
+        let mut bounds = |what: &str| cx.debug_bounds(Box::leak(format!("patch-{what} {heading}").into_boxed_str())).unwrap_or_else(|| panic!("{heading} is not shown"));
+        let (b, column) = (bounds("heading"), f32::from(bounds("column").size.width));
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        assert!(w > 0.0 && w <= column, "{heading} is {w} wide in a column {column} wide");
+        assert!(h < 20.0, "{heading} is on one line: {h} high");
+    }
+}
