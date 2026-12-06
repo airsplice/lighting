@@ -1,6 +1,6 @@
 [package]
 name = "airsplice-lighting"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A cue-based lighting console with a Zed-style UI: DMX over Art-Net and sACN, OSC and MIDI Show Control"
 license = "Apache-2.0"
