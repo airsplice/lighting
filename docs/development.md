@@ -2,14 +2,14 @@
 
 ## Building
 
-airsplice-lighting needs airsplice-player checked out beside it: the
-`.airsplice` file format's crate lives there, at
-`../airsplice-player/crates/file`.
+airsplice-lighting needs the player repository checked out beside it,
+as `player`: the `.airsplice` file format's crate lives there, at
+`../player/crates/file`.
 
 ```sh
-git clone git@github.com:techiemac/airsplice-player.git
-git clone git@github.com:techiemac/airsplice-lighting.git
-cd airsplice-lighting
+git clone git@github.com:airsplice/player.git
+git clone git@github.com:airsplice/lighting.git
+cd lighting
 cargo run --release
 ```
 

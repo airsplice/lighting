@@ -22,7 +22,7 @@ if-addrs = "0.15.0"
 # Shows are saved in .airsplice files, the documents AirSplice tools share,
 # under a `lighting` section. The crate lives in airsplice-player, checked
 # out beside this repository.
-airsplice-file = { path = "../airsplice-player/crates/file" }
+airsplice-file = { path = "../player/crates/file" }
 # Fixture types (DMX, OSC and MIDI modes), the Open Fixture Library and
 # GDTF import (crates/fixture).
 airsplice-fixture = { path = "crates/fixture" }
@@ -60,4 +60,4 @@ lto = "thin"
 [patch.crates-io]
 # xattr (via GPUI) no longer builds on Linux with current libc; this uses
 # airsplice-player's patched copy, as airsplice-display does.
-xattr = { path = "../airsplice-player/vendor/xattr" }
+xattr = { path = "../player/vendor/xattr" }

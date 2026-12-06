@@ -1,11 +1,11 @@
 # airsplice-lighting
 
 A cue-based lighting console with a Zed-style UI, built on GPUI like
-[airsplice-player](../airsplice-player). It works the way Eos and grandMA
-do (channels, a tracking cue list, GO and BACK) and is meant to be easy to
-start with. It sends DMX over Art-Net, sACN or a USB interface, drives
-fixtures that take OSC or MIDI, and sends OSC and MIDI Show Control from
-cues.
+[airsplice-player](https://github.com/airsplice/player). It works the way
+Eos and grandMA do (channels, a tracking cue list, GO and BACK) and is
+meant to be easy to start with. It sends DMX over Art-Net, sACN or a USB
+interface, drives fixtures that take OSC or MIDI, and sends OSC and MIDI
+Show Control from cues.
 
 ```sh
 cargo run --release
