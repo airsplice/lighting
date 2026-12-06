@@ -37,7 +37,7 @@ pub fn sacn(universe: u16, sequence: u8, slots: &[u8; 512], terminated: bool) ->
     p.extend([0, 0]);
     p.extend(2u32.to_be_bytes());
     let mut name = [0u8; 64];
-    name[..18].copy_from_slice(b"airsplice-lighting");
+    name[..18].copy_from_slice(b"Airsplice Lighting");
     p.extend(name);
     p.push(SACN_PRIORITY);
     p.extend([0, 0]); // synchronization address: none

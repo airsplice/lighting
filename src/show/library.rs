@@ -72,7 +72,7 @@ pub fn builtin() -> Vec<FixtureType> {
                 Control::dmx("Blue", Blue, vec![8]),
             ],
         ),
-        dmx_type(PLAYER, "AirSplice", "Player", vec![Control::dmx("Clip", Clip, vec![1]), control, Control::dmx("Intensity", Intensity, vec![3]), full(Control::dmx("Volume", Volume, vec![4]))]),
+        dmx_type(PLAYER, "Airsplice", "Player", vec![Control::dmx("Clip", Clip, vec![1]), control, Control::dmx("Intensity", Intensity, vec![3]), full(Control::dmx("Volume", Volume, vec![4]))]),
     ]
 }
 

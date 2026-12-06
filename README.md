@@ -26,7 +26,7 @@ The library has:
 
 | Types | From |
 |-------|------|
-| Dimmer, RGB LED, RGB LED with dimmer, RGBW LED, Moving head, AirSplice Player | built in |
+| Dimmer, RGB LED, RGB LED with dimmer, RGBW LED, Moving head, Airsplice Player | built in |
 | 656 fixtures from 138 manufacturers | the [Open Fixture Library](https://open-fixture-library.org) (MIT licence), shipped with the console |
 | GDTF files | **Import GDTF**: the format manufacturers publish |
 | Your own | **New type**, the fixture editor |
@@ -35,7 +35,7 @@ A fixture listens on DMX (a universe and address), OSC (a host and port) or
 MIDI (an output and channel), as its mode says. Universes count from 1, as
 on desks: universe 1 is Art-Net 0 and sACN 1. An RGB or RGBW LED with no
 dimmer of its own gets an Intensity that scales its colors. Patching the
-AirSplice Player needs Control, Intensity and Volume switched on in the
+Airsplice Player needs Control, Intensity and Volume switched on in the
 player's DMX settings, with a one-channel clip select.
 
 **Fixture editor.** For fixtures no library has, or to change one: a type
@@ -72,7 +72,7 @@ a desk's keypad (`5` `0` Enter is 50%).
   where it is (hold Shift for fine moves), or click elsewhere on the pad to
   jump there. Up is more tilt. Center points the head straight.
 - **Named ranges:** a control whose type names its ranges, such as the
-  AirSplice Player's Control or a gobo wheel, has a button for each (Loop,
+  Airsplice Player's Control or a gobo wheel, has a button for each (Loop,
   Pause, Stop, and so on), which sets the middle of the range.
 - **Everything else** a fixture has (zoom, focus, a strobe) has a slider.
 
@@ -185,7 +185,7 @@ The defaults reach a player on the same computer:
 - **MSC:** in the player, Listen for MIDI Show Control. Give a cue `GO 2`.
 - **DMX:** in the player, Listen for DMX (Art-Net, universe 0, address 1)
   with Control, Intensity and Volume on. In the console, patch an
-  AirSplice Player fixture at universe 1, address 1. Its Clip and Control
+  Airsplice Player fixture at universe 1, address 1. Its Clip and Control
   then come from cues. The demo rig starts at address 101, clear of it.
 
 ## Shows

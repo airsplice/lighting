@@ -47,7 +47,7 @@ impl Console {
                     .gap(px(6.))
                     .text_sm()
                     .min_w_0()
-                    .child(div().text_color(Theme::text()).font_weight(FontWeight::MEDIUM).child("airsplice-lighting"))
+                    .child(div().text_color(Theme::text()).font_weight(FontWeight::MEDIUM).child("Airsplice Lighting"))
                     .child(icon(Icon::ChevronRight, px(12.), Theme::text_placeholder()))
                     .child(div().text_color(Theme::text_muted()).overflow_hidden().whitespace_nowrap().child(self.doc.name()))
                     .when(self.doc.dirty, |el| el.child(div().debug_selector(|| "unsaved".into()).size(px(6.)).flex_none().rounded_full().bg(Theme::text_muted())))

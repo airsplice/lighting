@@ -3,7 +3,7 @@
 //! a desk's MIDI interface.
 
 /// The MIDI input other apps see.
-pub const PORT_NAME: &str = "airsplice-lighting";
+pub const PORT_NAME: &str = "Airsplice Lighting";
 
 #[cfg(target_os = "macos")]
 pub struct Out {

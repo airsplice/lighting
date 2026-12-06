@@ -1,7 +1,7 @@
 # File format
 
 Shows are saved in `.airsplice` files: the versioned YAML documents
-AirSplice tools share, described in airsplice-player's
+Airsplice tools share, described in airsplice-player's
 `crates/file/README.md`. The show is the `lighting` section. One file can
 hold airsplice-player's playlist (`player`) too, and each tool keeps the
 other's section, and any key it does not know, when it writes the file

@@ -1,4 +1,4 @@
-//! Shows in `.airsplice` files, the YAML documents AirSplice tools share:
+//! Shows in `.airsplice` files, the YAML documents Airsplice tools share:
 //! the show is the `lighting` section, with its own version, and a file can
 //! hold airsplice-player's playlist too. Keys this version does not know
 //! are kept when the file is written back. Shows saved as JSON by the first
@@ -11,7 +11,7 @@ use serde_norway::Mapping;
 
 use super::Show;
 
-/// The file extension of a saved show: the AirSplice tools' shared one.
+/// The file extension of a saved show: the Airsplice tools' shared one.
 pub const EXTENSION: &str = airsplice_file::EXTENSION;
 /// The show's section in an `.airsplice` file.
 pub const SECTION: &str = "lighting";

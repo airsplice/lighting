@@ -347,7 +347,7 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn test_name() -> String {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        format!("AirSplice test {}-{nanos}", std::process::id())
+        format!("Airsplice test {}-{nanos}", std::process::id())
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -382,7 +382,7 @@ mod tests {
 
         let name = test_name();
         let got = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let client = Client::new("AirSplice test").expect("CoreMIDI client");
+        let client = Client::new("Airsplice test").expect("CoreMIDI client");
         let sink = got.clone();
         let _destination = client
             .virtual_destination(&name, move |packets: &PacketList| {

@@ -3,17 +3,48 @@ use airsplice_lighting::output::Output;
 use airsplice_lighting::ui::console::{self, Console, NewShow, OpenDemo, OpenSettings, OpenShow, Quit, SaveShow, SaveShowAs};
 use airsplice_lighting::ui::icons::Assets;
 
+/// What people see the app called.
+const TITLE: &str = "Airsplice Lighting";
+
+/// The Dock icon when run outside an app bundle, as with `cargo run`; a
+/// bundle has its own.
+#[cfg(target_os = "macos")]
+fn dock_icon() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    const ICON: &[u8] = include_bytes!("../assets/icon.png");
+    // SAFETY: AppKit and Foundation calls on the main thread, with the
+    // types they take; the image lives as long as the app.
+    unsafe {
+        let bundle: *mut AnyObject = msg_send![class!(NSBundle), mainBundle];
+        let id: *mut AnyObject = msg_send![bundle, bundleIdentifier];
+        if !id.is_null() {
+            return;
+        }
+        let data: *mut AnyObject = msg_send![class!(NSData), dataWithBytes: ICON.as_ptr().cast::<std::ffi::c_void>(), length: ICON.len()];
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithData: data];
+        if image.is_null() {
+            return;
+        }
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, setApplicationIconImage: image];
+    }
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     // The show being worked on is kept here between launches.
     let store = dirs::config_dir().map(|d| d.join("airsplice-lighting").join("working.json"));
 
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        dock_icon();
         console::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
             Menu {
-                name: "airsplice-lighting".into(),
+                name: TITLE.into(),
                 items: vec![MenuItem::action("Settings…", OpenSettings), MenuItem::separator(), MenuItem::action("Quit", Quit)],
             },
             Menu {
@@ -34,7 +65,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("airsplice-lighting".into()),
+                    title: Some(TITLE.into()),
                     // macOS draws the traffic lights over our own title bar,
                     // like Zed. Elsewhere the system title bar is kept.
                     appears_transparent: cfg!(target_os = "macos"),
