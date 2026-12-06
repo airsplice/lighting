@@ -1,9 +1,9 @@
 # airsplice-lighting
 
-A cue-based lighting console with a Zed-style UI, built on GPUI like
-[airsplice-player](https://github.com/airsplice/player). It works the way
-Eos and grandMA do (channels, a tracking cue list, GO and BACK) and is
-meant to be easy to start with. It sends DMX over Art-Net, sACN or a USB
+A cue-based lighting console with a dark, GPU-rendered UI, built on GPUI
+like [airsplice-player](https://github.com/airsplice/player). It works the
+way theatre consoles do (channels, a tracking cue list, GO and BACK) and
+is meant to be easy to start with. It sends DMX over Art-Net, sACN or a USB
 interface, drives fixtures that take OSC or MIDI, and sends OSC and MIDI
 Show Control from cues.
 
@@ -81,7 +81,7 @@ whatever its type calls them: one Intensity dims a dimmer's "Dimmer" and an
 LED's "Intensity" together, and color reaches every pixel of a bar. Color
 on a fixture with cyan, magenta and yellow filters sets those.
 
-Values are colored as on Eos:
+Values are colored by where they come from:
 
 | Color | Meaning |
 |-------|---------|
@@ -107,7 +107,7 @@ the cue is the one on stage. Opening another cue edits that one blind.
 The cue list tracks: a cue holds only what it changes, and everything else
 carries on from the cues before it. Recording, updating and deleting never
 change later cues. Where a later cue relied on a value carrying through, it
-is given that value itself (Eos calls this "cue only"), so editing one look
+is given that value itself (recording "cue only"), so editing one look
 cannot spoil the rest of the show.
 
 Click a cue to edit its number, label, fade time, follow, OSC and MSC.
@@ -166,8 +166,8 @@ Set in Settings (Cmd-,):
   broadcast Art-Net on every network this computer is on, or to send sACN to
   each universe's multicast group. Type an IP address (optionally with a
   port) to send to one node. Or a USB interface, for one universe: **USB
-  Pro** for an Enttec DMX USB Pro or an interface speaking its protocol
-  (DMXking and others), **Open DMX** for an FTDI Open DMX cable.
+  Pro** for an Enttec DMX USB Pro or another interface speaking its
+  protocol, **Open DMX** for an FTDI Open DMX cable.
 - **OSC and MIDI fixtures** are sent a control's value when it changes.
 - **OSC:** the host and port each cue's messages go to (default
   127.0.0.1:8000).
@@ -193,15 +193,18 @@ The defaults reach a player on the same computer:
 The show being worked on is kept between launches, in the configuration
 folder (`~/Library/Application Support/airsplice-lighting` on macOS).
 **Save**, by the show's name in the title bar (Cmd-S, or File > Save),
-writes an `.airsplice` file, the YAML format airsplice-player saves its
-playlists in, with the show under `lighting`. One file can hold a playlist
-and a lighting show: saving either keeps the other, and keys a later
-version adds are kept too. The `lighting` section has its own `version`,
-as the player's does; a show from a newer version is refused rather than
-misread. A dot after the show's name means changes not
-yet saved. New and Open ask before replacing a show with unsaved changes.
-Shows saved as `.airlight` before the first release still open; Save then
-writes them as `.airsplice`.
+writes an `.airsplice` file with the show under `lighting`. A dot after
+the show's name means changes not yet saved. New and Open ask before
+replacing a show with unsaved changes.
+
+**One file for the whole show.** Every Airsplice tool reads and writes
+`.airsplice` files: the player's playlist under `player`, the graphics
+project under `graphics`, this show under `lighting` and the monitors
+under `display`. Each tool opens its own section and keeps the others
+(and any key it does not know) when it saves, so one file carries the
+whole show and can be opened in every tool. The file and each section
+have a `version`; a section from a newer version is refused rather than
+misread, and a file without a lighting show in it is not opened.
 
 The format is described in [docs/file-format.md](docs/file-format.md).
 

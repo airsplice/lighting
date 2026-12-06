@@ -3,14 +3,15 @@
 Shows are saved in `.airsplice` files: the versioned YAML documents
 Airsplice tools share, described in airsplice-player's
 `crates/file/README.md`. The show is the `lighting` section. One file can
-hold airsplice-player's playlist (`player`) too, and each tool keeps the
-other's section, and any key it does not know, when it writes the file
-back.
+hold the whole show: airsplice-player's playlist (`player`),
+airsplice-graphics' project (`graphics`) and airsplice-display's monitors
+(`display`) too. Each tool opens its own section and keeps the others, and
+any key it does not know, when it writes the file back.
 
 ```yaml
 version: 1
 lighting:
-  version: 2               # the lighting section's version
+  version: 1               # the lighting section's version
   output:
     protocol: artnet       # sacn, usb_pro or open_dmx
     osc_host: 127.0.0.1
@@ -55,7 +56,7 @@ lighting:
 
 | Key | Meaning |
 |---|---|
-| `version` | the section's version, 2 |
+| `version` | the section's version, 1 |
 | `output` | where DMX, OSC and MIDI Show Control go |
 | `patch` | the fixtures, by channel |
 | `cues` | the cues, in order |
@@ -127,13 +128,3 @@ optional `ranges`. Its address is one of:
 
 `default` and each range's `from` and `to` are in the control's own steps
 (0 to 255 for an 8-bit channel). A range also has a `label`.
-
-## Older shows
-
-Version 1 sections patched a fixed `kind` (`dimmer`, `rgb`, `rgb_dimmer`,
-`rgbw`, `moving_head` or `player`) at a `universe` and `address`, and
-named cue values in lower case (`intensity`). They open with each kind as
-the console's own type for it, and are saved as version 2.
-
-Shows saved as `.airlight` (JSON) by the console before its first release
-still open. Saving one writes an `.airsplice` file.

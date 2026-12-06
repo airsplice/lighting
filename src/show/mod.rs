@@ -1,7 +1,7 @@
 //! A show: the patch (which fixture each channel is, and where it listens),
 //! the fixture types it uses, the cue list, and where the output goes.
 //!
-//! Channels are the numbers the designer works with, as on Eos and grandMA:
+//! Channels are the numbers the designer works with, as on theatre consoles:
 //! channel 11 is "Wash 1" wherever it is addressed. Universes count from 1,
 //! as on desks: universe 1 is Art-Net 0 and sACN 1.
 //!
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_norway::Mapping;
 
 pub use cue_number::CueNumber;
-pub use file::{EXTENSION, LEGACY_EXTENSION, SECTION, SECTION_VERSION, is_legacy_file};
+pub use file::{EXTENSION, SECTION, SECTION_VERSION};
 pub use param::{Info, Param, Range, is_emitter};
 
 /// A patched fixture.
@@ -113,8 +113,8 @@ pub enum Protocol {
     ArtNet,
     #[serde(rename = "sacn", alias = "Sacn")]
     Sacn,
-    /// A USB interface speaking the Enttec DMX USB Pro protocol (Enttec,
-    /// DMXking and others): one universe.
+    /// A USB interface speaking the Enttec DMX USB Pro protocol: one
+    /// universe.
     #[serde(rename = "usb_pro")]
     UsbPro,
     /// An FTDI Open DMX cable, the computer timing the signal: one universe.

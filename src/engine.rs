@@ -1,12 +1,12 @@
 //! Playback: what is on stage, and how it gets there.
 //!
-//! The cue list tracks, as on Eos and grandMA: a cue stores only the values
+//! The cue list tracks, as on theatre consoles: a cue stores only the values
 //! it changes, and everything else carries on from the cues before it. GO
 //! fades from whatever is on stage (even mid-fade) to the next cue's look.
 //!
 //! Recording, updating and deleting never change later cues: where a later
 //! cue relied on a value carrying through, it is given that value itself
-//! (Eos calls this recording "cue only"). Editing one look cannot ruin the
+//! (recording "cue only"). Editing one look cannot ruin the
 //! rest of the show.
 //!
 //! The programmer holds what the designer sets by hand. Its values are on
@@ -90,7 +90,7 @@ fn apply(look: &mut Look, cue: &Cue) {
     }
 }
 
-/// Where a value on stage comes from, as Eos colors it.
+/// Where a value on stage comes from, which its color shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// Set by hand, in the programmer.

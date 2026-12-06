@@ -2,7 +2,7 @@
 name = "airsplice-lighting"
 version = "0.2.0"
 edition = "2024"
-description = "A cue-based lighting console with a Zed-style UI: DMX over Art-Net and sACN, OSC and MIDI Show Control"
+description = "A cue-based lighting console: DMX over Art-Net and sACN, OSC and MIDI Show Control"
 license = "Apache-2.0"
 
 [workspace]
@@ -11,7 +11,7 @@ members = [".", "crates/fixture", "xtask"]
 default-members = [".", "crates/fixture"]
 
 [dependencies]
-# UI: Zed's own GPU-accelerated UI framework, as in airsplice-player.
+# UI: GPUI, a GPU-accelerated UI framework, as in airsplice-player.
 gpui = "0.2.2"
 anyhow = "1"
 log = "0.4"

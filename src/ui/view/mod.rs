@@ -30,7 +30,7 @@ use crate::show::{MscFormat, Param, Protocol};
 const CUE_PANEL_WIDTH: f32 = 320.;
 const PROGRAMMER_WIDTH: f32 = 272.;
 
-/// Eos's colors for where a value comes from.
+/// The colors for where a value comes from.
 fn source_color(source: Source) -> Hsla {
     match source {
         Source::Manual => Theme::error(),

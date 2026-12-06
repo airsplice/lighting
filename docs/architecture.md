@@ -55,7 +55,7 @@ MIDI fixtures are sent from the UI thread too, each tick, only what changed.
 | `param` | `Param`: a control's name, copied freely; `Info`: how a control's values are typed, shown, faded and homed |
 | `library` | the console's own types (and the kinds of version 1 shows), and `Library`: searching them with the Open Fixture Library and the types made or imported here |
 | `cue_number` | `CueNumber`: 1, 2.5, 10.25, kept in thousandths so it sorts exactly |
-| `file` | reading and writing the `lighting` section of an `.airsplice` file (version 2; version 1 read by giving each kind its type); first-version JSON shows |
+| `file` | reading and writing the `lighting` section of an `.airsplice` file, keeping the other tools' sections |
 | `demo` | the demo show |
 
 ## Playback (`src/engine.rs`)

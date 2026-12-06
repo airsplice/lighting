@@ -1,6 +1,6 @@
 //! MIDI out for MIDI Show Control: a virtual MIDI source that other apps on
-//! this computer (airsplice-player, QLab...) see as an input, as they would
-//! a desk's MIDI interface.
+//! this computer (airsplice-player, show control software) see as an
+//! input, as they would a desk's MIDI interface.
 
 /// The MIDI input other apps see.
 pub const PORT_NAME: &str = "Airsplice Lighting";

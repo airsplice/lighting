@@ -55,8 +55,7 @@ impl Console {
                 let Ok(Ok(Some(paths))) = chosen else { return };
                 let Some(path) = paths.into_iter().next() else { return };
                 match Show::load(&path) {
-                    // A first-version show is saved as a new .airsplice file.
-                    Ok(show) => this.replace_show(show, Some(path).filter(|p| !show::is_legacy_file(p)), window, cx),
+                    Ok(show) => this.replace_show(show, Some(path), window, cx),
                     Err(e) => {
                         this.set_notice(format!("Not opened: {e:#}"), true);
                         cx.notify();

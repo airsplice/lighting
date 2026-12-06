@@ -76,19 +76,6 @@ pub fn builtin() -> Vec<FixtureType> {
     ]
 }
 
-/// The type a kind in a show saved before there was a library is.
-pub fn legacy_kind(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "dimmer" | "Dimmer" => "airsplice/dimmer",
-        "rgb" | "Rgb" => "airsplice/rgb",
-        "rgb_dimmer" | "RgbDimmer" => "airsplice/rgb-dimmer",
-        "rgbw" | "Rgbw" => "airsplice/rgbw",
-        "moving_head" | "MovingHead" => "airsplice/moving-head",
-        "player" | "Player" => PLAYER,
-        _ => return None,
-    })
-}
-
 /// The name new fixtures of a type get, before their number.
 pub fn default_name(t: &FixtureType) -> String {
     match t.key.as_str() {
@@ -266,16 +253,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_built_in_types_are_the_kinds_shows_used_to_have() {
+    fn the_built_in_types_are_sound() {
         let types = builtin();
         let footprint = |key: &str| types.iter().find(|t| t.key == key).unwrap().modes[0].footprint();
         assert_eq!(footprint("airsplice/moving-head"), 8);
         assert_eq!(footprint("airsplice/rgbw"), 4);
         assert!(types.iter().all(|t| t.problem().is_none()));
-        for kind in ["dimmer", "Rgb", "rgb_dimmer", "rgbw", "MovingHead", "player"] {
-            let key = legacy_kind(kind).unwrap();
-            assert!(types.iter().any(|t| t.key == key), "{kind}");
-        }
         let player = types.iter().find(|t| t.key == PLAYER).unwrap();
         let control = player.modes[0].control("Control").unwrap();
         // airsplice-player's control ranges, as its settings list them.

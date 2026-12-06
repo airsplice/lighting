@@ -2,7 +2,7 @@
 //! as fast as the interface takes them.
 //!
 //! - The Enttec DMX USB Pro protocol (the Pro, and the many interfaces that
-//!   copy it, such as DMXking's): the interface makes the DMX signal; the
+//!   copy it): the interface makes the DMX signal; the
 //!   computer sends it each frame in a message.
 //! - Open DMX (a plain FTDI chip): the computer makes the signal itself,
 //!   a break, a mark, then the start code and slots at 250 kbaud with two
