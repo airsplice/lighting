@@ -5,7 +5,8 @@
 //! fixture's start address, one to three of them (coarse first) for 8, 16
 //! or 24 bit. An OSC mode's controls are addresses taking a float between
 //! two values; a MIDI mode's are control changes, notes, program changes
-//! or pitch bend on the fixture's channel.
+//! or pitch bend on the fixture's channel. A Hue mode's are the parts of a
+//! Philips Hue light's state ([`hue`]), sent through its bridge.
 //!
 //! Levels are fractions, 0 to 1, so a cue survives a control changing
 //! resolution; a control turns one into its own steps (0 to 255 for an
@@ -21,6 +22,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 pub mod gdtf;
+pub mod hue;
 pub mod library;
 pub mod ofl;
 mod unzip;
@@ -50,16 +52,20 @@ pub enum Protocol {
     Dmx,
     Osc,
     Midi,
+    Hue,
 }
 
 impl Protocol {
-    pub const ALL: [Protocol; 3] = [Protocol::Dmx, Protocol::Osc, Protocol::Midi];
+    /// Those a type made by hand can speak: a Hue light's controls are
+    /// always the same, so its type is the console's own.
+    pub const EDITABLE: [Protocol; 3] = [Protocol::Dmx, Protocol::Osc, Protocol::Midi];
 
     pub fn label(self) -> &'static str {
         match self {
             Protocol::Dmx => "DMX",
             Protocol::Osc => "OSC",
             Protocol::Midi => "MIDI",
+            Protocol::Hue => "Hue",
         }
     }
 }
@@ -90,6 +96,8 @@ pub enum Address {
     /// A float argument from `min` (level 0) to `max` (level 1).
     Osc { path: String, min: f32, max: f32 },
     Midi(Midi),
+    /// Part of a Philips Hue light's state.
+    Hue(hue::Hue),
 }
 
 /// A MIDI message, on the fixture's channel.
@@ -264,6 +272,8 @@ impl Control {
             Address::Osc { .. } => 65_535,
             Address::Midi(Midi::Pitch) => 16_383,
             Address::Midi(_) => 127,
+            Address::Hue(hue::Hue::Temperature) => (hue::WARMEST - hue::COOLEST) as u32,
+            Address::Hue(_) => 255,
         }
     }
 
@@ -292,13 +302,14 @@ impl Control {
             Address::Dmx(_) => Protocol::Dmx,
             Address::Osc { .. } => Protocol::Osc,
             Address::Midi(_) => Protocol::Midi,
+            Address::Hue(_) => Protocol::Hue,
         }
     }
 }
 
 impl Mode {
     /// How many DMX channels it takes from its start address (the highest
-    /// one used); 0 for OSC and MIDI.
+    /// one used); 0 off DMX.
     pub fn footprint(&self) -> u16 {
         self.controls
             .iter()
@@ -321,6 +332,7 @@ impl Mode {
         }
         let mut names = BTreeSet::new();
         let mut channels = BTreeSet::new();
+        let mut parts = BTreeSet::new();
         for c in &self.controls {
             if c.name.trim().is_empty() {
                 return Some(format!("{}: a control has no name", self.name));
@@ -357,6 +369,11 @@ impl Mode {
                     return Some(format!("{}: {} uses number {n}; MIDI goes to 127", self.name, c.name));
                 }
                 Address::Midi(_) => {}
+                Address::Hue(part) => {
+                    if !parts.insert(*part) {
+                        return Some(format!("{}: {} sets what another control does", self.name, c.name));
+                    }
+                }
             }
             if c.default > c.steps() {
                 return Some(format!("{}: {}'s default is past {}", self.name, c.name, c.steps()));
@@ -412,6 +429,8 @@ pub enum Destination {
     Osc { host: String, port: u16 },
     /// A MIDI output by name, channel 1 to 16.
     Midi { port: String, channel: u8 },
+    /// A light by its id, on the Philips Hue bridge with this id.
+    Hue { bridge: String, light: String },
 }
 
 /// What a fixture's levels come to on the wire.
@@ -423,12 +442,16 @@ pub struct Rendered {
     pub osc: Vec<(String, u16, String, f32)>,
     /// (port, message bytes).
     pub midi: Vec<(String, Vec<u8>)>,
+    /// (bridge, light, state).
+    pub hue: Vec<(String, String, hue::State)>,
 }
 
 impl Mode {
     /// Its controls at the levels `level` gives (0 to 1), as sent to a
     /// fixture at `at`. Controls not in `at`'s protocol are left out.
     pub fn render(&self, at: &Destination, level: impl Fn(&Control) -> f64, out: &mut Rendered) {
+        // A Hue light's controls make one state between them.
+        let mut light = Vec::new();
         for c in &self.controls {
             let level = level(c).clamp(0.0, 1.0);
             let step = c.step(level);
@@ -457,8 +480,14 @@ impl Mode {
                     };
                     out.midi.push((port.clone(), bytes));
                 }
+                (Address::Hue(part), Destination::Hue { .. }) => light.push((*part, level)),
                 _ => {}
             }
+        }
+        if let Destination::Hue { bridge, light: id } = at
+            && !light.is_empty()
+        {
+            out.hue.push((bridge.clone(), id.clone(), hue::State::of(&light)));
         }
     }
 }

@@ -6,7 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use airsplice_fixture::{Attribute, Control, FixtureType, Mode, Protocol, Range, gdtf, library};
+use airsplice_fixture::hue::Hue as Part;
+use airsplice_fixture::{Address, Attribute, Control, FixtureType, Mode, Protocol, Range, gdtf, library};
 
 /// The console's own types' keys start with this.
 pub const OWN_PREFIX: &str = "airsplice/";
@@ -14,6 +15,32 @@ pub const OWN_PREFIX: &str = "airsplice/";
 /// airsplice-player's DMX personality, with control, intensity and volume
 /// switched on and a one-channel clip select.
 pub const PLAYER: &str = "airsplice/player";
+
+/// A Philips Hue light, with a mode for each kind there is.
+pub const HUE: &str = "airsplice/hue";
+/// Its modes.
+pub const HUE_COLOR: &str = "Color";
+pub const HUE_AMBIANCE: &str = "White ambiance";
+pub const HUE_WHITE: &str = "White";
+
+fn hue_type() -> FixtureType {
+    use Attribute::*;
+    let control = |name: &str, attribute, part| Control { name: name.into(), attribute, address: Address::Hue(part), default: 0, ranges: Vec::new() };
+    let intensity = || control("Intensity", Intensity, Part::Brightness);
+    // Warm white (2700 K) with nothing set, as a lamp gives.
+    let temperature = Control { default: 130, ..control("Color temperature", ColorTemperature, Part::Temperature) };
+    let mode = |name: &str, controls| Mode { name: name.into(), protocol: Protocol::Hue, controls };
+    FixtureType {
+        key: HUE.into(),
+        manufacturer: "Philips".into(),
+        model: "Hue light".into(),
+        modes: vec![
+            mode(HUE_COLOR, vec![intensity(), control("Red", Red, Part::Red), control("Green", Green, Part::Green), control("Blue", Blue, Part::Blue)]),
+            mode(HUE_AMBIANCE, vec![intensity(), temperature]),
+            mode(HUE_WHITE, vec![intensity()]),
+        ],
+    }
+}
 
 fn dmx_type(key: &str, manufacturer: &str, model: &str, controls: Vec<Control>) -> FixtureType {
     let n = controls.iter().filter_map(|c| match &c.address {
@@ -34,8 +61,8 @@ fn full(mut c: Control) -> Control {
     c
 }
 
-/// The console's own types: simple dimmers and LEDs, a moving head, and
-/// airsplice-player.
+/// The console's own types: simple dimmers and LEDs, a moving head,
+/// airsplice-player and Philips Hue lights.
 pub fn builtin() -> Vec<FixtureType> {
     use Attribute::*;
     let rgb = || vec![Control::dmx("Red", Red, vec![1]), Control::dmx("Green", Green, vec![2]), Control::dmx("Blue", Blue, vec![3])];
@@ -73,6 +100,7 @@ pub fn builtin() -> Vec<FixtureType> {
             ],
         ),
         dmx_type(PLAYER, "Airsplice", "Player", vec![Control::dmx("Clip", Clip, vec![1]), control, Control::dmx("Intensity", Intensity, vec![3]), full(Control::dmx("Volume", Volume, vec![4]))]),
+        hue_type(),
     ]
 }
 
@@ -109,9 +137,6 @@ pub struct Found {
     pub key: String,
     pub title: String,
 }
-
-/// The most search results shown.
-pub const MAX_RESULTS: usize = 200;
 
 #[derive(Default)]
 pub struct Library {
@@ -180,7 +205,7 @@ impl Library {
             })
             .collect();
         found.sort_by_key(|(later, i, _)| (*later, *i));
-        found.into_iter().take(MAX_RESULTS).map(|(_, _, f)| f).collect()
+        found.into_iter().map(|(_, _, f)| f).collect()
     }
 
     pub fn get(&mut self, key: &str) -> Option<FixtureType> {

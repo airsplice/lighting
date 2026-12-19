@@ -4,6 +4,7 @@
 
 mod cues;
 mod files;
+mod hue;
 mod library;
 mod patch;
 mod playback;

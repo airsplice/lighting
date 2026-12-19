@@ -44,6 +44,17 @@ fn settings_choose_where_the_output_goes(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings").is_some());
+    // A tab at a time, picked on the left; it opens on DMX.
+    assert!(cx.debug_bounds("field-DmxHost").is_some());
+    assert_eq!(view.read_with(cx, |c, _| c.settings_tab), SettingsTab::Dmx);
+    click(cx, "settings-tab-show-control", Modifiers::none());
+    assert!(cx.debug_bounds("field-OscHost").is_some());
+    assert_eq!(view.read_with(cx, |c, _| c.settings_tab), SettingsTab::ShowControl);
+    // Closed, they open again where they were.
+    click(cx, "settings-close", Modifiers::none());
+    assert!(!view.read_with(cx, |c, _| c.settings_open));
+    cx.simulate_keystrokes("secondary-,");
+    view.read_with(cx, |c, _| assert_eq!((c.settings_open, c.settings_tab), (true, SettingsTab::ShowControl)));
     view.update(cx, |c, cx| c.set_protocol(Protocol::Sacn, cx));
     assert_eq!(view.read_with(cx, |c, _| c.output.frame().protocol), Some(Protocol::Sacn));
     view.update(cx, |c, cx| c.start_editing(Field::DmxHost, cx));
@@ -106,4 +117,24 @@ fn the_patch_headings_fit_their_columns_on_one_line(cx: &mut gpui::TestAppContex
         assert!(w > 0.0 && w <= column, "{heading} is {w} wide in a column {column} wide");
         assert!(h < 20.0, "{heading} is on one line: {h} high");
     }
+}
+
+#[gpui::test]
+fn the_library_scrolls_to_its_last_type(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    cx.simulate_keystrokes("secondary-2");
+    let (count, last) = view.read_with(cx, |c, _| (c.add.found.len(), c.add.found.last().unwrap().key.clone()));
+    assert!(count > 600, "every type, not the first 200: {count}");
+    assert!(cx.debug_bounds(Box::leak(format!("library {last}").into_boxed_str())).is_none(), "only the rows in sight are made");
+    view.update(cx, |c, cx| {
+        c.add.scroll.scroll_to_item(count - 1, gpui::ScrollStrategy::Top);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, Box::leak(format!("library {last}").into_boxed_str()), Modifiers::none());
+    assert_eq!(view.read_with(cx, |c, _| c.add.t.as_ref().map(|t| t.key.clone())), Some(last));
+    // A search starts from its top again.
+    click(cx, "field-AddSearch", Modifiers::none());
+    cx.simulate_input("dimmer");
+    assert!(cx.debug_bounds("library airsplice/dimmer").is_some());
 }

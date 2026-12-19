@@ -6,10 +6,10 @@ layers below it.
 | Layer | Path | Depends on | Does |
 |---|---|---|---|
 | UI | `src/ui/` | everything below, GPUI | the window: state, what the user does, drawing |
-| Output | `src/output/` | `show` | sends DMX (network or USB), fixtures' OSC and MIDI, and cues' OSC and MIDI Show Control |
-| Playback | `src/engine.rs` | `show` | tracking, fades, GO and BACK, recording, what goes on the wire (DMX levels, OSC and MIDI values) |
+| Output | `src/output/` | `show` | sends DMX (network or USB), fixtures' OSC and MIDI, Philips Hue lights' states, and cues' OSC and MIDI Show Control |
+| Playback | `src/engine.rs` | `show` | tracking, fades, GO and BACK, recording, what goes on the wire (DMX levels, OSC and MIDI values, Hue states) |
 | Show | `src/show/` | `airsplice-file`, `crates/fixture` | the show itself, its fixture library, and its file |
-| Fixture types | `crates/fixture/` | nothing in this repository | fixture types (DMX, OSC and MIDI modes and their controls), the Open Fixture Library converted and bundled, GDTF import |
+| Fixture types | `crates/fixture/` | nothing in this repository | fixture types (DMX, OSC, MIDI and Hue modes and their controls), the Open Fixture Library converted and bundled, GDTF import |
 
 Rules that hold the layers apart:
 
@@ -32,6 +32,9 @@ Rules that hold the layers apart:
 | UI (GPUI's main thread) | the window, and a 25 ms ticker that advances playback (fades, follows), fires cue triggers and hands the DMX thread a new frame |
 | `dmx-out` | sends the last frame it was handed 40 times a second over Art-Net or sACN, as desks do, so receivers never time out; refreshes the network interface list every 2 s |
 | `dmx <port>` | with a USB interface: sends its universe about 40 times a second (a Pro message, or an Open DMX break, mark and frame), reopening the port every 2 s while it fails |
+| `hue` | one for each paired Philips Hue bridge: lists its lights and entertainment areas, sends one light at a time its latest state, at most ten a second, and starts, watches and stops the stream |
+| `hue stream` | while a bridge is streamed to: sends its entertainment area's lights their states 50 times a second |
+| `hue pairing` | while pairing: asks the bridge for a key each second until its button is pressed |
 
 OSC and MIDI Show Control are sent from the UI thread when a cue goes: one
 UDP datagram, or one MIDI message through a virtual CoreMIDI source. OSC and
@@ -74,6 +77,7 @@ looks.
 |---|---|
 | `mod.rs` | `Output`: the DMX thread, destinations (broadcast, multicast, one host), the USB interface, OSC and MIDI fixtures, cues' OSC and MSC |
 | `packets` | Art-Net, sACN, OSC and MSC packets, and parsing a cue's OSC and MSC text |
+| `hue` | Philips Hue bridges: HTTPS with the bridge's own certificate pinned, pairing, and a thread for each bridge; `hue::stream`, streaming to an entertainment area; `hue::dtls`, the encrypted connection a stream goes over (DTLS 1.2 with a pre-shared key, the client's side only) |
 | `midi` | the virtual CoreMIDI source on macOS for MSC; a stub elsewhere |
 | `midi_out` | MIDI outputs by name, for MIDI fixtures: CoreMIDI, the ALSA sequencer, WinMM |
 | `serial` | serial ports, at any speed, with break: termios (custom speeds through `IOSSIOSPEED` or `termios2`), Win32 |
@@ -92,12 +96,14 @@ between them:
 | `document` | the show's file, unsaved changes, and the working show kept between launches |
 | `field` | the fields that can be typed in, and the text of the one being typed in |
 | `pointer` | the drag under way, where draggable controls were drawn, and pad geometry |
+| `stage` | what was on stage, kept in `stage.json` beside the working show a second at most after it changes and on quitting, and whether it is brought back at launch |
+| `hue` | the Philips Hue bridges paired (kept in `hue.json`, beside the working show, with how each is connected to), their lights and entertainment areas, and pairing |
 | `selection` | how a click changes which channels are selected; the color mode |
 
 The models need no window: their tests are plain unit tests. What acts
 across the show, the engine and the models is `impl Console`, one module
 per area: `playback`, `blind`, `programmer`, `drag`, `cues`, `typing`,
-`patch` and `files`.
+`patch`, `hue` and `files`.
 
 **Views, `ui/view/`.** One module per region of the window, each rendering
 from the console's state and sending what the user does back to it:
@@ -117,3 +123,4 @@ airsplice-player's: change them in both repositories together.
 | beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models |
 | `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area |
 | `src/output/mod.rs` | DMX and OSC reaching a socket on this computer, on ports of their own |
+| `src/output/hue/` | pairing, fades and streaming against a stand-in bridge on this computer, over TLS and DTLS; with `cargo test -- --ignored openssl`, the DTLS handshake against OpenSSL's server |

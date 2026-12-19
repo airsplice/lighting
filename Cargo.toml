@@ -2,7 +2,7 @@
 name = "airsplice-lighting"
 version = "0.3.0"
 edition = "2024"
-description = "A cue-based lighting console: DMX over Art-Net and sACN, OSC and MIDI Show Control"
+description = "A cue-based lighting console: DMX over Art-Net and sACN, OSC, MIDI Show Control and Philips Hue"
 license = "Apache-2.0"
 
 [workspace]
@@ -25,10 +25,13 @@ if-addrs = "0.15.0"
 # under a `lighting` section. The crate lives in airsplice-player, checked
 # out beside this repository.
 airsplice-file = { path = "../player/crates/file" }
-# Fixture types (DMX, OSC and MIDI modes), the Open Fixture Library and
+# Fixture types (DMX, OSC, MIDI and Hue modes), the Open Fixture Library and
 # GDTF import (crates/fixture).
 airsplice-fixture = { path = "crates/fixture" }
 serde_norway = "0.9.42"
+# HTTPS to Philips Hue bridges, with the TLS library GPUI already brings.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
 
 # USB DMX interfaces through termios.
 [target.'cfg(unix)'.dependencies]
@@ -58,6 +61,8 @@ objc2 = "0.6"
 [dev-dependencies]
 gpui = { version = "0.2.2", features = ["test-support"] }
 usvg = "0.45"
+# A certificate for the tests' Hue bridge.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 
 [profile.dev.package."*"]
 opt-level = 3

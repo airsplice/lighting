@@ -13,11 +13,12 @@
 //! | `document` | the show's file, unsaved changes, the working show kept between launches |
 //! | `field` | which fields can be typed in, and the text of the one being typed in |
 //! | `pointer` | the drag under way, where draggable controls were drawn, pad geometry |
+//! | `hue` | the Philips Hue bridges paired and their lights |
 //! | `selection` | how a click changes which channels are selected; the color mode |
 //!
 //! The rest are `impl Console` by area, each acting across the show, the
 //! engine and the models: `playback`, `blind`, `programmer`, `drag`, `cues`,
-//! `typing`, `patch` and `files`. The tests that drive the whole window are
+//! `typing`, `patch`, `hue` and `files`. The tests that drive the whole window are
 //! in `tests/`, by the same areas.
 
 mod blind;
@@ -26,11 +27,14 @@ mod document;
 mod drag;
 mod field;
 mod files;
+mod hue;
 mod patch;
 mod playback;
 mod pointer;
 mod programmer;
 mod selection;
+mod settings;
+mod stage;
 mod typing;
 
 use std::collections::BTreeSet;
@@ -41,10 +45,13 @@ use gpui::{App, Context, FocusHandle, KeyBinding, KeyDownEvent, PathPromptOption
 
 pub use document::Document;
 pub use field::{EditorField, Editing, Field, Typed};
+pub use hue::Bridges;
 pub use patch::{AddForm, Menu, TypeEditor, mode_label};
 pub use programmer::{PICKER, SHARED};
 pub use pointer::{Drag, PadGrab, Pointer};
 pub use selection::ColorMode;
+pub use settings::SettingsTab;
+pub use stage::Remembered;
 
 use super::color;
 use super::widgets::BoundsCell;
@@ -141,6 +148,7 @@ pub struct Console {
     /// channels show its look, and what is set goes into it.
     pub(super) blind: bool,
     pub(super) settings_open: bool,
+    pub(super) settings_tab: SettingsTab,
     pub(super) add: AddForm,
     /// The fixture types to choose from.
     pub(super) library: Library,
@@ -151,6 +159,10 @@ pub struct Console {
     /// Serial ports (USB DMX interfaces) and MIDI outputs, as last looked.
     pub(super) serial_ports: Vec<crate::output::serial::PortInfo>,
     pub(super) midi_ports: Vec<String>,
+    /// Philips Hue bridges.
+    pub(super) bridges: Bridges,
+    /// The stage as kept between launches, and whether it is.
+    pub(super) remembered: Remembered,
     /// A message for the status bar: what a cue sent, or what went wrong.
     pub(super) notice: Option<(String, bool)>,
     /// Playback was moving at the last tick, so the view is redrawn.
@@ -161,7 +173,15 @@ pub struct Console {
 impl Console {
     pub fn new(store: Option<PathBuf>, output: Output, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let library = Self::new_library(store.as_deref());
+        let bridges = Bridges::open(store.as_deref());
+        let (remembered, stage) = Remembered::open(store.as_deref());
         let (doc, show) = Document::open(store);
+        // What changed in the last moment is kept on the way out.
+        cx.on_app_quit(|this, _| {
+            this.keep_stage(true);
+            async {}
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus);
         let ticker = cx.spawn_in(window, async move |this, cx| {
@@ -191,12 +211,15 @@ impl Console {
             hue: 0.0,
             blind: false,
             settings_open: false,
+            settings_tab: SettingsTab::default(),
             add: AddForm::default(),
             library,
             editor: None,
             menu: None,
             serial_ports: Vec::new(),
             midi_ports: Vec::new(),
+            bridges,
+            remembered,
             notice: None,
             was_busy: false,
             _ticker: ticker,
@@ -205,7 +228,12 @@ impl Console {
         console.search_library("");
         console.add.t = console.library.get("airsplice/dimmer");
         console.refresh_ports(cx);
+        console.output.set_hue_bridges(&console.bridges.paired);
         console.load_show(show);
+        if let Some(stage) = stage {
+            console.engine = Engine::restore(&console.show, stage);
+            console.push_frame();
+        }
         console.doc.dirty = dirty;
         console
     }
@@ -257,6 +285,7 @@ impl Console {
         let o = &self.show.output;
         self.output.set_frame(Frame { universes: out.universes, protocol: Some(o.protocol), host: o.dmx_host.clone(), usb_port: o.usb_port.clone(), usb_universe: o.usb_universe });
         self.output.send_fixtures(&out.osc, &out.midi);
+        self.output.send_hue(&out.hue);
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -266,7 +295,8 @@ impl Console {
         }
         let busy = self.engine.is_busy(now) || self.pointer.drag.is_some();
         self.push_frame();
-        if busy || self.was_busy {
+        self.keep_stage(false);
+        if self.tick_hue() || busy || self.was_busy {
             cx.notify();
         }
         self.was_busy = busy;
