@@ -127,6 +127,19 @@ pub fn caret() -> impl IntoElement {
 }
 
 /// A small uppercase heading over a section.
+pub fn checkbox(on: bool) -> Div {
+    div()
+        .size(px(14.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if on { Theme::accent() } else { Theme::border() })
+        .when(on, |el| el.bg(Theme::accent()).child(icon(Icon::Check, px(12.), Theme::editor_bg())))
+}
+
 pub fn heading(text: impl Into<SharedString>) -> Div {
     div().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).text_color(Theme::text_placeholder()).child(text.into())
 }

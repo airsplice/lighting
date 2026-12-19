@@ -11,6 +11,8 @@ use crate::show::library::{self, Found, Library};
 pub struct AddForm {
     pub query: String,
     pub found: Vec<Found>,
+    /// Where the list of them is scrolled to.
+    pub scroll: gpui::UniformListScrollHandle,
     pub t: Option<FixtureType>,
     pub mode: usize,
     pub count: u32,
@@ -21,6 +23,8 @@ pub struct AddForm {
     pub port: u16,
     pub midi_port: String,
     pub midi_channel: u8,
+    /// Philips Hue lights chosen: their bridge and id.
+    pub lights: BTreeSet<(String, String)>,
 }
 
 impl Default for AddForm {
@@ -28,6 +32,7 @@ impl Default for AddForm {
         AddForm {
             query: String::new(),
             found: Vec::new(),
+            scroll: gpui::UniformListScrollHandle::default(),
             t: None,
             mode: 0,
             count: 1,
@@ -38,6 +43,7 @@ impl Default for AddForm {
             port: 9000,
             midi_port: String::new(),
             midi_channel: 1,
+            lights: BTreeSet::new(),
         }
     }
 }
@@ -52,12 +58,22 @@ impl AddForm {
         self.mode().map_or(1, Mode::footprint).max(1)
     }
 
+    /// Adds lights from a Philips Hue bridge.
+    pub fn is_hue(&self) -> bool {
+        self.mode().is_some_and(|m| m.protocol == Speaks::Hue)
+    }
+
     /// Where the first fixture goes.
     pub fn destination(&self) -> Destination {
         match self.mode().map_or(Speaks::Dmx, |m| m.protocol) {
             Speaks::Dmx => Destination::Dmx { universe: self.universe, address: self.address },
             Speaks::Osc => Destination::Osc { host: self.host.clone(), port: self.port },
             Speaks::Midi => Destination::Midi { port: self.midi_port.clone(), channel: self.midi_channel },
+            // The first light chosen; the lights are patched one by one.
+            Speaks::Hue => {
+                let (bridge, light) = self.lights.first().cloned().unwrap_or_default();
+                Destination::Hue { bridge, light }
+            }
         }
     }
 }
@@ -97,6 +113,8 @@ pub fn new_control(protocol: Speaks, controls: &[Control]) -> Control {
         }
         Speaks::Osc => Address::Osc { path: format!("/control/{n}"), min: 0.0, max: 1.0 },
         Speaks::Midi => Address::Midi(Midi::Cc((n as u8).min(127))),
+        // Not made by hand (`Speaks::EDITABLE`).
+        Speaks::Hue => Address::Hue(airsplice_fixture::hue::Hue::Brightness),
     };
     Control { name: format!("Control {n}"), attribute: Attribute::Other, address, default: 0, ranges: Vec::new() }
 }
@@ -142,6 +160,8 @@ impl Console {
     pub(in crate::ui) fn search_library(&mut self, query: &str) {
         self.add.query = query.into();
         self.add.found = self.library.search(query);
+        // Another search's best are at its top.
+        self.add.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
     }
 
     /// Choose a type to add, with its first mode.
@@ -180,6 +200,20 @@ impl Console {
             cx.notify();
             return;
         };
+        if self.add.is_hue() {
+            match self.add_hue_lights() {
+                Ok(done) => {
+                    self.set_notice(done, false);
+                    self.reset_add_form();
+                    self.changed(cx);
+                }
+                Err(e) => {
+                    self.set_notice(e, true);
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let mode = t.modes.get(self.add.mode).map(|m| m.name.clone()).unwrap_or_default();
         let (count, channel) = (self.add.count, self.add.channel);
         match self.show.add_fixtures(&t, &mode, count, channel, self.add.destination()) {
@@ -217,12 +251,13 @@ impl Console {
         self.changed(cx);
     }
 
-    /// Look for serial ports and MIDI outputs again (an interface plugged
-    /// in).
+    /// Look for serial ports, MIDI outputs and Hue lights again (an
+    /// interface plugged in, a light added to the bridge).
     pub(in crate::ui) fn refresh_ports(&mut self, cx: &mut Context<Self>) {
         if !self.output.is_silent() {
             self.serial_ports = crate::output::serial::ports();
             self.midi_ports = crate::output::midi_out::outputs();
+            self.output.look_for_hue_lights();
         }
         cx.notify();
     }
@@ -293,6 +328,11 @@ impl Console {
     /// copy takes that type's fixtures.
     pub(in crate::ui) fn edit_fixture_type(&mut self, key: &str, patched: bool, cx: &mut Context<Self>) {
         self.commit_editing(cx);
+        if key == library::HUE {
+            self.set_notice("A Hue light's controls are fixed by the light", false);
+            cx.notify();
+            return;
+        }
         let builtin = key.starts_with(library::OWN_PREFIX) || key.starts_with("ofl/");
         if !builtin && (self.library.is_own(key) || self.show.types.iter().any(|t| t.key == key)) {
             let t = self.show.types.iter().find(|t| t.key == key).cloned().or_else(|| self.library.get(key));

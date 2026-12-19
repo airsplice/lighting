@@ -100,7 +100,7 @@ impl Render for Console {
             View::Live => self.render_live(window, cx),
             View::Patch => self.render_patch(cx),
         };
-        let settings = self.render_settings(cx);
+        let settings = self.render_settings(window, cx);
         div()
             .id("root")
             .key_context(context)

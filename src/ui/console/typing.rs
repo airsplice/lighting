@@ -47,6 +47,7 @@ impl Console {
             Field::OscHost => self.show.output.osc_host.clone(),
             Field::OscPort => self.show.output.osc_port.to_string(),
             Field::MscDevice => self.show.output.msc_device.to_string(),
+            Field::HueHost => self.bridges.host.clone(),
             Field::Param(p) => self.shown_value(p).map(|v| self.info(p).typed(v)).unwrap_or_default(),
             Field::Hex => self.shown_rgb().map(color::to_hex).unwrap_or_default(),
             Field::Hue => format!("{}", self.shown_hsv()[0].round() as u32 % 360),
@@ -139,6 +140,8 @@ impl Console {
                 }
                 if field.is_programmer() {
                     self.push_frame();
+                    cx.notify();
+                } else if field.is_local() {
                     cx.notify();
                 } else {
                     self.changed(cx);
@@ -254,6 +257,7 @@ impl Console {
                 }
                 self.show.output.msc_device = d;
             }
+            Field::HueHost => self.set_hue_host(text)?,
             Field::Param(p) => {
                 let info = self.info(p);
                 let v = info.parse_typed(text).ok_or_else(|| info.typed_range())?;

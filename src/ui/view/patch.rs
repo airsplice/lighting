@@ -24,9 +24,10 @@ impl Console {
         }
         let conflicts = self.show.conflicts();
         let chosen = self.add.t.as_ref().map(|t| t.key.clone());
-        let results = self
-            .add
-            .found
+        // The whole library is hundreds of types: only the rows in sight
+        // are made.
+        let results = gpui::uniform_list("library-results", self.add.found.len(), cx.processor(move |this, rows: std::ops::Range<usize>, _, cx| {
+            this.add.found[rows.start.min(this.add.found.len())..rows.end.min(this.add.found.len())]
             .iter()
             .map(|f| {
                 let key = f.key.clone();
@@ -52,7 +53,9 @@ impl Console {
                     .child(one_line(div().text_sm().text_color(Theme::text())).child(f.title.clone()))
                     .child(div().flex_none().text_xs().text_color(Theme::text_placeholder()).child(library::source_label(&f.key)))
             })
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+        }))
+        .track_scroll(self.add.scroll.clone());
         let detail = self.add.t.as_ref().map(|t| {
             let key = t.key.clone();
             let own = self.library.is_own(&key);
@@ -86,7 +89,9 @@ impl Console {
                         .into_any_element(),
                     self.labeled("Channel", Field::AddMidiChannel, 64., "", cx).into_any_element(),
                 ],
+                Speaks::Hue => Vec::new(),
             };
+            let hue = self.add.is_hue();
             let footprint = self.add.footprint();
             let (edit_key, delete_key) = (key.clone(), key.clone());
             div()
@@ -95,16 +100,16 @@ impl Console {
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .child(div().flex().items_center().gap(px(8.)).child(one_line(div().text_sm().font_weight(FontWeight::SEMIBOLD)).child(t.title())).child(
-                    button("library-edit", if own { "Edit" } else { "Edit a copy" }, None, Tone::Plain, true).debug_selector(|| "library-edit".into()).on_click(cx.listener(move |this, _, _, cx| this.edit_fixture_type(&edit_key, false, cx))),
-                ).when(own, |el| el.child(icon_button("library-delete", Icon::Trash, false, cx.listener(move |this, _, _, cx| this.delete_fixture_type(&delete_key, cx))).debug_selector(|| "library-delete".into()))))
-                .child(div().flex().flex_wrap().gap(px(6.)).children(modes))
+                .child(div().flex().items_center().gap(px(8.)).child(one_line(div().text_sm().font_weight(FontWeight::SEMIBOLD)).child(t.title())).children((!hue).then(||
+                    button("library-edit", if own { "Edit" } else { "Edit a copy" }, None, Tone::Plain, true).debug_selector(|| "library-edit".into()).on_click(cx.listener(move |this, _, _, cx| this.edit_fixture_type(&edit_key, false, cx)))
+                )).when(own, |el| el.child(icon_button("library-delete", Icon::Trash, false, cx.listener(move |this, _, _, cx| this.delete_fixture_type(&delete_key, cx))).debug_selector(|| "library-delete".into()))))
+                .map(|el| if hue { el.child(self.render_hue_lights(cx)) } else { el.child(div().flex().flex_wrap().gap(px(6.)).children(modes)) })
                 .child(
                     div()
                         .flex()
                         .items_end()
                         .gap(px(10.))
-                        .child(self.labeled("How many", Field::AddCount, 72., "", cx))
+                        .when(!hue, |el| el.child(self.labeled("How many", Field::AddCount, 72., "", cx)))
                         .child(self.labeled("From channel", Field::AddChannel, 96., "", cx))
                         .children(place)
                         .child(button("patch-add", "Add", Some(Icon::Plus), Tone::Primary, true).on_click(cx.listener(|this, _, _, cx| this.add_fixtures(cx)))),
@@ -166,6 +171,15 @@ impl Console {
                             div().w(px(PLACE)).flex_none().child(self.field_el(Field::FixtureMidiChannel(channel), "", cx)).into_any_element(),
                         ]
                     }
+                    // A click moves it to the next light not patched.
+                    Destination::Hue { bridge, light } => vec![
+                        pill(("hue-light", channel as usize), self.bridges.light_name(bridge, light), false)
+                            .debug_selector(move || format!("hue-light {channel}"))
+                            .w(px(PLACE * 2. + 10.))
+                            .overflow_hidden()
+                            .on_click(cx.listener(move |this, _, _, cx| this.next_hue_light(channel, cx)))
+                            .into_any_element(),
+                    ],
                 };
                 let status = match self.show.last_address(f) {
                     _ if conflict => "Overlaps".to_string(),
@@ -249,11 +263,9 @@ impl Console {
                             .gap(px(16.))
                             .child(
                                 div()
-                                    .id("library-results")
                                     .w(px(320.))
                                     .h(px(200.))
                                     .flex_none()
-                                    .overflow_y_scroll()
                                     .flex()
                                     .flex_col()
                                     .rounded(px(4.))
@@ -261,7 +273,7 @@ impl Console {
                                     .border_color(Theme::border_variant())
                                     .p(px(4.))
                                     .when(self.add.found.is_empty(), |el| el.child(div().p(px(6.)).text_sm().text_color(Theme::text_placeholder()).child("No fixtures found")))
-                                    .children(results),
+                                    .child(results.flex_1().min_h_0()),
                             )
                             .children(detail),
                     ),
@@ -297,6 +309,35 @@ impl Console {
             .into_any_element()
     }
 
+    /// The lights on the paired Philips Hue bridges, to choose from; those
+    /// patched already show their channel.
+    fn render_hue_lights(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let note = |text: String| div().text_xs().text_color(Theme::text_placeholder()).child(text);
+        if self.bridges.paired.is_empty() {
+            return div().flex().items_center().gap(px(10.)).child(note("No Hue bridge is paired.".into())).child(
+                button("hue-settings", "Pair a bridge", None, Tone::Plain, true).debug_selector(|| "hue-settings".into()).on_click(cx.listener(|this, _, _, cx| this.show_settings_tab(SettingsTab::Hue, cx))),
+            );
+        }
+        let bridges = self.bridges.paired.iter().map(|b| {
+            let lights = self.bridges.lights.iter().filter(|(id, _)| *id == b.id).map(|(_, l)| {
+                let (bridge, light) = (b.id.clone(), l.id.clone());
+                let id = format!("hue {bridge} {light}");
+                let patched = self.hue_channel(&bridge, &light);
+                let label = match patched {
+                    Some(channel) => format!("{} (channel {channel})", l.name),
+                    None => l.name.clone(),
+                };
+                let chosen = self.add.lights.contains(&(bridge.clone(), light.clone()));
+                let el = pill(ElementId::Name(id.clone().into()), label, chosen).debug_selector(move || id.clone());
+                if patched.is_some() { el.opacity(0.5) } else { el.on_click(cx.listener(move |this, _, _, cx| this.toggle_hue_light(&bridge, &light, cx))) }
+            });
+            let lights: Vec<_> = lights.collect();
+            let none = lights.is_empty().then(|| note(self.output.hue_problem(&b.id).unwrap_or_else(|| "No lights found".into())));
+            div().flex().flex_col().gap(px(4.)).child(div().text_xs().text_color(Theme::text_muted()).child(b.name.clone())).child(div().flex().flex_wrap().gap(px(4.)).children(lights).children(none))
+        });
+        div().flex().flex_col().gap(px(8.)).child(div().id("hue-lights").max_h(px(120.)).overflow_y_scroll().flex().flex_col().gap(px(8.)).children(bridges))
+    }
+
     fn render_fixture_editor(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = &self.editor else { return div().into_any_element() };
         let t = &e.t;
@@ -315,7 +356,7 @@ impl Console {
                 }))
             })
             .collect::<Vec<_>>();
-        let protocols = Speaks::ALL
+        let protocols = Speaks::EDITABLE
             .iter()
             .map(|&p| {
                 let id = format!("editor-protocol-{}", p.label());
@@ -358,6 +399,7 @@ impl Console {
                         }
                         v
                     }
+                    Address::Hue(_) => Vec::new(),
                 };
                 let osc = matches!(control.address, Address::Osc { .. });
                 let open = e.open == Some(c) && !osc;

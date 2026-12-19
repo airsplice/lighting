@@ -54,6 +54,8 @@ pub enum Field {
     OscHost,
     OscPort,
     MscDevice,
+    /// The address of a Philips Hue bridge to pair.
+    HueHost,
     /// A value in the programmer, for the selected channels.
     Param(Param),
     /// The selected channels' color as hex, hue, saturation, brightness.
@@ -66,6 +68,11 @@ pub enum Field {
 impl Field {
     pub fn id(self) -> gpui::SharedString {
         format!("field-{self:?}").into()
+    }
+
+    /// Says where something is on this computer's network, not in the show.
+    pub fn is_local(self) -> bool {
+        self == Field::HueHost
     }
 
     /// Sets the programmer, not the show.

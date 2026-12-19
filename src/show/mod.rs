@@ -42,7 +42,8 @@ pub struct Fixture {
     pub type_key: String,
     pub mode: String,
     /// Where it listens: a DMX universe (from 1) and address (1 to 512),
-    /// an OSC host and port, or a MIDI output and channel.
+    /// an OSC host and port, a MIDI output and channel, or a light on a
+    /// Philips Hue bridge.
     pub at: Destination,
     /// Keys this version does not know, kept as they were.
     #[serde(flatten)]
@@ -351,9 +352,18 @@ impl Show {
             bail!("channels start at 1");
         }
         let Some(m) = t.mode(mode) else { bail!("{} has no mode {mode}", t.title()) };
-        let fits = matches!((m.protocol, &at), (Speaks::Dmx, Destination::Dmx { .. }) | (Speaks::Osc, Destination::Osc { .. }) | (Speaks::Midi, Destination::Midi { .. }));
+        let fits = matches!((m.protocol, &at), (Speaks::Dmx, Destination::Dmx { .. }) | (Speaks::Osc, Destination::Osc { .. }) | (Speaks::Midi, Destination::Midi { .. }) | (Speaks::Hue, Destination::Hue { .. }));
         if !fits {
             bail!("{mode} is {}", m.protocol.label());
+        }
+        // Two fixtures on one light would fight over it.
+        if let Destination::Hue { .. } = at {
+            if count > 1 {
+                bail!("each Hue light is patched on its own");
+            }
+            if let Some(f) = self.patch.iter().find(|f| f.at == at) {
+                bail!("channel {} is that light already", f.channel);
+            }
         }
         let footprint = m.footprint().max(1);
         if let Destination::Dmx { universe, address } = at {

@@ -154,3 +154,39 @@ fn channels_are_added_to_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext)
     cx.simulate_keystrokes("2 0 enter secondary-u");
     assert_eq!(view.read_with(cx, |c, _| c.show.cues[0].moves[&1][&Param::INTENSITY]), 0.2);
 }
+
+#[gpui::test]
+fn the_stage_is_as_it_was_left_at_the_next_launch_unless_set_to_start_dark(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("airsplice-lighting-stage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = dir.join("working.json");
+    let stage = |c: &Console| (c.engine.active(), c.engine.programmer.clone(), c.engine.grand_master, c.engine.blackout);
+    let left = {
+        let (view, cx) = console(cx, Some(store.clone()));
+        view.update(cx, |c, cx| {
+            c.load_show(Show::demo());
+            c.changed(cx);
+            c.engine.go(&c.show, 0.0);
+            c.engine.go(&c.show, 0.0);
+            c.selected = [1].into();
+            c.set_param(Param::INTENSITY, 0.25, cx);
+            c.engine.grand_master = 0.5;
+            c.engine.blackout = true;
+            // As on quitting.
+            c.keep_stage(true);
+            assert!(c.engine.active().is_some());
+            stage(c)
+        })
+    };
+    let (view, cx) = console(cx, Some(store.clone()));
+    assert_eq!(view.read_with(cx, |c, _| stage(c)), left);
+    view.read_with(cx, |c, _| assert!(!c.engine.is_busy(0.0), "at once, with no fade"));
+    // Set to start dark, in the settings.
+    cx.simulate_keystrokes("secondary-,");
+    click(cx, "settings-tab-startup", Modifiers::none());
+    click(cx, "launch-choice", Modifiers::none());
+    assert!(!std::fs::read_to_string(dir.join("stage.json")).unwrap().contains("0.25"), "nothing of the stage is kept");
+    let (view, cx) = console(cx, Some(store));
+    view.read_with(cx, |c, _| assert_eq!((stage(c), c.remembered.on, c.show.cues.len() > 1), ((None, Look::new(), 1.0, false), false, true)));
+    let _ = std::fs::remove_dir_all(dir);
+}

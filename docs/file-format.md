@@ -87,7 +87,7 @@ one is version 1.
 | `name` | the fixture's name |
 | `type` | its type's `key`, among `types` |
 | `mode` | the name of one of its type's modes |
-| `at` | where it listens: `dmx` with `universe` (from 1, as desks count: Art-Net 0, sACN 1) and `address` (1 to 512); `osc` with `host` and `port`; or `midi` with `port` (a MIDI output's name) and `channel` (1 to 16) |
+| `at` | where it listens: `dmx` with `universe` (from 1, as desks count: Art-Net 0, sACN 1) and `address` (1 to 512); `osc` with `host` and `port`; `midi` with `port` (a MIDI output's name) and `channel` (1 to 16); or `hue` with `bridge` (a Philips Hue bridge's ID) and `light` (the light's ID on it). The bridge's address and key are not in the show |
 
 ### `cues`
 
@@ -114,7 +114,7 @@ the library it was made with. They are `crates/fixture`'s types:
 |---|---|
 | `key` | unique: `airsplice/...` for the console's own types, `ofl/<manufacturer>/<fixture>` for the Open Fixture Library's, `gdtf/<file>` for imported ones, `own/<id>` for those made here |
 | `manufacturer`, `model` | its name |
-| `modes` | each with a `name`, a `protocol` (`dmx`, `osc` or `midi`) and its `controls` |
+| `modes` | each with a `name`, a `protocol` (`dmx`, `osc`, `midi` or `hue`) and its `controls` |
 
 A control has a `name` (unique in its mode), an `attribute` (what it does:
 `intensity`, `red`, `pan`, `gobo` and so on), its address, a `default` and
@@ -125,6 +125,7 @@ optional `ranges`. Its address is one of:
 | `dmx` | channels from the fixture's address (1 is the address itself), coarse first: one for 8 bit, two for 16, three for 24 |
 | `osc` | `path`, and the float sent at level 0 (`min`) and 1 (`max`) |
 | `midi` | `{cc: n}`, `{note: n}`, `program` or `pitch`, on the fixture's channel |
+| `hue` | the part of a Philips Hue light's state: `brightness`, `red`, `green`, `blue` or `temperature` (a white, warm to cool) |
 
 `default` and each range's `from` and `to` are in the control's own steps
 (0 to 255 for an 8-bit channel). A range also has a `label`.

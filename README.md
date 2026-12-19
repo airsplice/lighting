@@ -4,8 +4,8 @@ A cue-based lighting console with a dark, GPU-rendered UI, built on GPUI
 like [airsplice-player](https://github.com/airsplice/player). It works the
 way theatre consoles do (channels, a tracking cue list, GO and BACK) and
 is meant to be easy to start with. It sends DMX over Art-Net, sACN or a USB
-interface, drives fixtures that take OSC or MIDI, and sends OSC and MIDI
-Show Control from cues.
+interface, drives fixtures that take OSC or MIDI and Philips Hue lights,
+and sends OSC and MIDI Show Control from cues.
 
 ```sh
 cargo run --release
@@ -26,13 +26,14 @@ The library has:
 
 | Types | From |
 |-------|------|
-| Dimmer, RGB LED, RGB LED with dimmer, RGBW LED, Moving head, Airsplice Player | built in |
+| Dimmer, RGB LED, RGB LED with dimmer, RGBW LED, Moving head, Airsplice Player, Philips Hue light | built in |
 | 656 fixtures from 138 manufacturers | the [Open Fixture Library](https://open-fixture-library.org) (MIT licence), shipped with the console |
 | GDTF files | **Import GDTF**: the format manufacturers publish |
 | Your own | **New type**, the fixture editor |
 
 A fixture listens on DMX (a universe and address), OSC (a host and port) or
-MIDI (an output and channel), as its mode says. Universes count from 1, as
+MIDI (an output and channel), as its mode says, or is a light on a
+[Philips Hue](#philips-hue) bridge. Universes count from 1, as
 on desks: universe 1 is Art-Net 0 and sACN 1. An RGB or RGBW LED with no
 dimmer of its own gets an Intensity that scales its colors. Patching the
 Airsplice Player needs Control, Intensity and Volume switched on in the
@@ -153,14 +154,15 @@ a fade, as desks do.
 | Cmd-Shift-R | Renumber the cues |
 | Cmd-B | Edit the open cue blind, or stop |
 | Cmd-1 / Cmd-2 | Live / Patch |
-| Cmd-, | Output settings |
+| Cmd-, | Settings |
 | Cmd-N, Cmd-O, Cmd-S, Cmd-Shift-S | New, open, save, save as |
 
 Single keys do nothing while typing in a field, so Space types a space there.
 
 ## Output
 
-Set in Settings (Cmd-,):
+Set in Settings (Cmd-,), which have four tabs, picked on the left: DMX,
+Show control (OSC and MIDI Show Control), Philips Hue and Startup.
 
 - **DMX:** Art-Net or sACN, 40 times a second. Leave **Send to** empty to
   broadcast Art-Net on every network this computer is on, or to send sACN to
@@ -175,6 +177,55 @@ Set in Settings (Cmd-,):
   device) and command format (All types by default, which every receiver
   answers). On macOS the console is a MIDI input named "airsplice-lighting"
   that other apps on the computer can listen to.
+
+- **Philips Hue:** the bridges this computer is paired with, and how each
+  is connected to: Standard, or one of its entertainment areas.
+- **Startup:** Bring back the stage as you left it (on to begin with)
+  brings the stage back as it was when the console was last open: the cue
+  you were in, levels set by hand, the grand master and Blackout, at once
+  and with no fade. A cue that was waiting to follow by itself waits for
+  GO. Off, the console starts dark. This is the computer's setting, not the
+  show's.
+
+## Philips Hue
+
+Hue lights are patched and cued like any other fixture, through their
+bridge on the local network.
+
+1. In Settings, type the bridge's IP address (the Hue app shows it in the
+   bridge's settings) and click **Pair**. When asked, press the round button
+   on the bridge; there are 30 seconds to.
+2. In the Patch tab, find **Philips Hue light**. Its bridge's lights are
+   listed: choose some, then **Add**. Each keeps its name, and gets the
+   controls it has: Intensity with red, green and blue; Intensity with
+   Color temperature (0% is warm, 100% cool); or Intensity alone.
+
+Once patched, the console sets the light: with nothing set it is off, as a
+dimmer would be. Clicking a fixture's light in the patch moves it to the next
+light of its kind that is not patched, for a show opened with other lights.
+
+Each bridge is connected to in one of two ways, chosen in Settings:
+
+- **Standard** (to begin with): the bridge passes on about ten changes a
+  second, shared by all its lights. Each light glides from one change to the
+  next, so slow fades are smooth however many lights there are. A quick
+  fade, a snap or a Blackout reaches many lights one after another: 20 take
+  about two seconds. It works with every light.
+- **Entertainment:** the lights of one entertainment area are streamed to
+  together, 50 times a second, so snaps, quick fades and Blackout land at
+  once. Make the area in the Hue app first (Settings, Entertainment areas);
+  it then appears in Settings here, after a click on the refresh button if
+  need be. An area takes a limited number of lights (the Hue app says how
+  many), a bridge streams to one area at a time, and only one app can
+  stream to it: if another takes the area, the console says so and tries
+  again every few seconds. Lights outside the area, and all of them while
+  the stream cannot be had, are sent the Standard way. A bridge paired
+  before this version gave no key for streaming: forget it and pair it
+  again.
+
+The keys a bridge gives, and how it is connected to, are kept in the configuration folder (`hue.json`),
+readable by you alone, and never in a show. If the bridge's address changes,
+pair it again at the new one: shows know it by its ID.
 
 ## With airsplice-player
 
@@ -220,6 +271,11 @@ The format is described in [docs/file-format.md](docs/file-format.md).
   flicker, as in other software. A USB interface sends one universe.
 - GDTF: only a mode's first DMX address is read; a fixture that takes a
   second address (multi-break) loses those channels, and says so.
+- Philips Hue has been tested against a stand-in bridge on this computer,
+  not real hardware; the encrypted stream also against OpenSSL. Smart plugs
+  are not supported, a gradient light is one color along its length, and
+  bridges are not searched for. Quitting leaves a streamed area as it was
+  lit until the bridge gives the stream up, about ten seconds later.
 - Serial ports and MIDI out on Windows have been type-checked, not run.
 - Typed fields add and delete at the end only (no cursor movement).
 - Channels are selected with the mouse; there is no command line yet.

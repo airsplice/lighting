@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 
 use airsplice_fixture::Attribute;
 
@@ -105,6 +106,26 @@ pub enum Source {
     Home,
 }
 
+/// What is on stage, to keep between launches: the cue gone to, what is
+/// set by hand, and the masters. A fade under way is kept as where it was
+/// going.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stage {
+    active: Option<CueNumber>,
+    programmer: Vec<(u32, Param, f32)>,
+    hold: Option<Vec<(u32, Param, f32)>>,
+    grand_master: f32,
+    blackout: bool,
+}
+
+impl Default for Stage {
+    /// Nothing on stage.
+    fn default() -> Self {
+        Stage { active: None, programmer: Vec::new(), hold: None, grand_master: 1.0, blackout: false }
+    }
+}
+
 struct Fade {
     from: Look,
     start: f64,
@@ -131,6 +152,26 @@ pub struct Engine {
 impl Engine {
     pub fn new() -> Self {
         Engine { grand_master: 1.0, ..Default::default() }
+    }
+
+    pub fn stage(&self) -> Stage {
+        let list = |look: &Look| look.iter().map(|((channel, param), v)| (*channel, *param, *v)).collect();
+        Stage { active: self.active, programmer: list(&self.programmer), hold: self.hold.as_ref().map(list), grand_master: self.grand_master, blackout: self.blackout }
+    }
+
+    /// `show` with `stage` on it again, at once: as much of it as the show
+    /// still has. A cue that was to follow by itself waits for GO.
+    pub fn restore(show: &Show, stage: Stage) -> Self {
+        let home = show.home();
+        let look = |list: Vec<(u32, Param, f32)>| -> Look { list.into_iter().map(|(channel, param, v)| ((channel, param), v.clamp(0.0, 1.0))).filter(|(key, _)| home.contains_key(key)).collect() };
+        Engine {
+            programmer: look(stage.programmer),
+            active: stage.active.filter(|a| show.cues.iter().any(|c| c.number == *a)),
+            hold: stage.hold.map(look),
+            grand_master: stage.grand_master.clamp(0.0, 1.0),
+            blackout: stage.blackout,
+            ..Default::default()
+        }
     }
 
     pub fn active(&self) -> Option<CueNumber> {
@@ -386,8 +427,8 @@ impl Engine {
         self.render(show, now).universes
     }
 
-    /// What is on stage at `now`, as sent: DMX by universe, and each OSC
-    /// and MIDI fixture's messages. The grand master and blackout scale
+    /// What is on stage at `now`, as sent: DMX by universe, each OSC
+    /// and MIDI fixture's messages, and each Hue light's state. The grand master and blackout scale
     /// intensity; a fixture dimmed by its colors has them scaled too.
     pub fn render(&self, show: &Show, now: f64) -> Rendered {
         let look = self.look(show, now);
@@ -427,6 +468,7 @@ impl Engine {
         }
         out.osc = wire.osc;
         out.midi = wire.midi;
+        out.hue = wire.hue;
         out
     }
 }
@@ -440,6 +482,8 @@ pub struct Rendered {
     pub osc: Vec<(String, u16, String, f32)>,
     /// (MIDI output, message).
     pub midi: Vec<(String, Vec<u8>)>,
+    /// (Philips Hue bridge, light, state).
+    pub hue: Vec<(String, String, airsplice_fixture::hue::State)>,
 }
 
 #[cfg(test)]
@@ -707,5 +751,23 @@ mod tests {
         e.blackout = true;
         let u = e.universes(&show, 0.0);
         assert_eq!((u[&1][0], &u[&1][9..12], u[&2][0]), (0, &[0, 0, 0][..], 0xbf), "intensity only: position holds");
+    }
+
+    #[test]
+    fn a_stage_is_restored_as_far_as_the_show_still_has_it() {
+        let show = Show::demo();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.programmer.insert((1, Param::INTENSITY), 0.5);
+        e.grand_master = 0.8;
+        let stage: Stage = serde_json::from_str(&serde_json::to_string(&e.stage()).unwrap()).unwrap();
+        let again = Engine::restore(&show, stage.clone());
+        assert_eq!(again.stage(), stage);
+        // Mid-fade when kept, it is where the fade was going.
+        assert_eq!(again.render(&show, 100.0).universes, e.render(&show, 100.0).universes);
+        // A show without that cue or channel: nothing of them.
+        let empty = Engine::restore(&Show::default(), stage);
+        assert_eq!((empty.active(), empty.programmer.len(), empty.grand_master), (None, 0, 0.8));
+        assert_eq!(Stage::default(), Engine::new().stage());
     }
 }

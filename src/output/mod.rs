@@ -1,12 +1,14 @@
 //! Sending: DMX levels 40 times a second over Art-Net, sACN or a USB
-//! interface, OSC and MIDI fixtures' values as they change, and the OSC
-//! and MIDI Show Control a cue fires.
+//! interface, OSC and MIDI fixtures' values and Philips Hue lights' states
+//! as they change, and the OSC and MIDI Show Control a cue fires.
 //!
 //! DMX goes out continuously from its own thread, as desks do: receivers
 //! hold the last levels they heard and give up on a source that goes quiet
 //! for a few seconds. The console hands it each new frame of levels. A USB
-//! interface has a thread of its own (`usb`).
+//! interface has a thread of its own (`usb`), and so does each Hue bridge
+//! (`hue`).
 
+pub mod hue;
 pub mod midi;
 pub mod midi_out;
 pub mod packets;
@@ -88,6 +90,10 @@ pub struct Output {
     /// The USB interface sending, and which it is.
     usb: Mutex<Option<((usb::Kind, String), usb::Interface)>>,
     fixtures: Mutex<Fixtures>,
+    /// The Philips Hue bridges paired, and whether their lights or problems
+    /// have changed since last asked.
+    hue: Vec<hue::Link>,
+    hue_changed: Arc<AtomicBool>,
     /// Sends nothing (tests).
     silent: bool,
 }
@@ -105,7 +111,7 @@ impl Output {
             let (shared, stop) = (shared.clone(), stop.clone());
             std::thread::Builder::new().name("dmx-out".into()).spawn(move || run(socket, shared, stop)).expect("spawn the DMX thread")
         });
-        Output { shared, stop, thread, socket, midi: midi::Out::open(), usb: Mutex::new(None), fixtures: Mutex::default(), silent: false }
+        Output { shared, stop, thread, socket, midi: midi::Out::open(), usb: Mutex::new(None), fixtures: Mutex::default(), hue: Vec::new(), hue_changed: Arc::default(), silent: false }
     }
 
     /// Output that sends nothing, for tests.
@@ -118,6 +124,8 @@ impl Output {
             midi: Err("off".into()),
             usb: Mutex::new(None),
             fixtures: Mutex::default(),
+            hue: Vec::new(),
+            hue_changed: Arc::default(),
             silent: true,
         }
     }
@@ -211,9 +219,70 @@ impl Output {
         f.problems = problems;
     }
 
-    /// Why OSC destinations or MIDI outputs fixtures use are not reached.
+    /// The Hue bridges to send to. Those already connected stay so, and
+    /// are told which of their entertainment areas to stream to.
+    pub fn set_hue_bridges(&mut self, bridges: &[hue::Bridge]) {
+        if self.silent {
+            return;
+        }
+        let same = |l: &hue::Link, b: &hue::Bridge| hue::Bridge { area: None, ..l.bridge().clone() } == hue::Bridge { area: None, ..b.clone() };
+        self.hue.retain(|l| bridges.iter().any(|b| same(l, b)));
+        for b in bridges {
+            match self.hue.iter().find(|l| same(l, b)) {
+                Some(l) => l.set_area(b.area.clone()),
+                None => self.hue.push(hue::Link::start(b.clone(), self.hue_changed.clone())),
+            }
+        }
+        self.hue_changed.store(true, Ordering::Relaxed);
+    }
+
+    /// What Hue lights should show: (bridge, light, state).
+    pub fn send_hue(&self, states: &[(String, String, airsplice_fixture::hue::State)]) {
+        // After `send_fixtures`, which starts the problems afresh.
+        if !self.silent && states.iter().any(|(b, ..)| !self.hue.iter().any(|l| l.bridge().id == *b)) {
+            self.fixtures.lock().unwrap().problems.insert("Hue".into(), "a patched light's bridge is not paired with this computer".into());
+        }
+        for link in &self.hue {
+            link.set(states.iter().filter(|(b, ..)| *b == link.bridge().id).map(|(_, l, s)| (l.clone(), *s)).collect());
+        }
+    }
+
+    /// Look for the bridges' lights again.
+    pub fn look_for_hue_lights(&self) {
+        self.hue.iter().for_each(hue::Link::look);
+    }
+
+    /// The lights on each bridge, by its id.
+    pub fn hue_lights(&self) -> Vec<(String, hue::Light)> {
+        self.hue.iter().flat_map(|l| l.lights().into_iter().map(|light| (l.bridge().id.clone(), light))).collect()
+    }
+
+    /// The entertainment areas on each bridge, by its id.
+    pub fn hue_areas(&self) -> Vec<(String, hue::Area)> {
+        self.hue.iter().flat_map(|l| l.areas().into_iter().map(|a| (l.bridge().id.clone(), a))).collect()
+    }
+
+    /// Whether a bridge is being streamed to.
+    pub fn hue_streaming(&self, bridge: &str) -> bool {
+        self.hue.iter().any(|l| l.bridge().id == bridge && l.is_streaming())
+    }
+
+    /// Why a bridge, or a light on it, is not reached.
+    pub fn hue_problem(&self, bridge: &str) -> Option<String> {
+        self.hue.iter().find(|l| l.bridge().id == bridge).and_then(hue::Link::problem)
+    }
+
+    /// Whether the bridges' lights or problems changed since last asked.
+    pub fn hue_changed(&self) -> bool {
+        self.hue_changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Why OSC destinations, MIDI outputs or Hue bridges fixtures use are
+    /// not reached.
     pub fn fixture_problems(&self) -> BTreeMap<String, String> {
-        self.fixtures.lock().unwrap().problems.clone()
+        let mut problems = self.fixtures.lock().unwrap().problems.clone();
+        problems.extend(self.hue.iter().filter_map(|l| Some((l.bridge().name.clone(), l.problem()?))));
+        problems
     }
 
     pub fn frame(&self) -> Frame {
@@ -418,5 +487,7 @@ mod tests {
         assert!(output.fixture_problems().is_empty());
         output.send_fixtures(&[], &[("No such output".into(), vec![0xb0, 7, 1])]);
         assert!(output.fixture_problems().contains_key("No such output"));
+        output.send_hue(&[("a bridge".into(), "a light".into(), Default::default())]);
+        assert!(output.fixture_problems().contains_key("Hue"));
     }
 }
