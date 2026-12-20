@@ -9,6 +9,7 @@ mod library;
 mod patch;
 mod playback;
 mod programmer;
+mod remote;
 
 pub(super) use gpui::{Modifiers, VisualTestContext, px};
 

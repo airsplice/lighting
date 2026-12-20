@@ -48,6 +48,7 @@ impl Console {
             Field::OscPort => self.show.output.osc_port.to_string(),
             Field::MscDevice => self.show.output.msc_device.to_string(),
             Field::HueHost => self.bridges.host.clone(),
+            Field::RemotePort => self.remote.settings.osc_port.to_string(),
             Field::Param(p) => self.shown_value(p).map(|v| self.info(p).typed(v)).unwrap_or_default(),
             Field::Hex => self.shown_rgb().map(color::to_hex).unwrap_or_default(),
             Field::Hue => format!("{}", self.shown_hsv()[0].round() as u32 % 360),
@@ -258,6 +259,10 @@ impl Console {
                 self.show.output.msc_device = d;
             }
             Field::HueHost => self.set_hue_host(text)?,
+            Field::RemotePort => {
+                let port = number(text, "port", 1, 65535)?;
+                self.set_remote_port(port);
+            }
             Field::Param(p) => {
                 let info = self.info(p);
                 let v = info.parse_typed(text).ok_or_else(|| info.typed_range())?;

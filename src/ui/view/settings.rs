@@ -92,6 +92,22 @@ impl Console {
             .on_click(cx.listener(move |this, _, _, cx| this.set_remember_stage(!remember, cx)))
             .child(checkbox(remember))
             .child(one_line(div().text_color(Theme::text()).child("Bring back the stage as you left it")));
+        let listen = self.remote.settings.osc;
+        let remote = div()
+            .id("remote-osc")
+            .debug_selector(|| "remote-osc".into())
+            .h(px(32.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(4.))
+            .text_sm()
+            .hover(|s| s.bg(Theme::hover()))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.set_remote_osc(!listen, cx)))
+            .child(checkbox(listen))
+            .child(one_line(div().text_color(Theme::text()).child("Take GO, BACK and the master over OSC")));
         let section = |title: &str, rows: Vec<AnyElement>| {
             div().px(px(12.)).pt(px(12.)).flex().flex_col().gap(px(4.)).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child(title.to_string())).children(rows).into_any_element()
         };
@@ -119,8 +135,17 @@ impl Console {
                 section("OSC", vec![
                     row("Host", self.field_el(Field::OscHost, "127.0.0.1", cx).into_any_element()).into_any_element(),
                     row("Port", self.field_el(Field::OscPort, "8000", cx).into_any_element()).into_any_element(),
-                    note("Where each cue's OSC messages go. airsplice-player listens on port 8000.".into()).into_any_element(),
+                    note("Where each cue's OSC messages go. airsplice-player listens on port 8000, airsplice-graphics on 8100.".into()).into_any_element(),
                 ]),
+                section("Remote control", {
+                    let mut rows = vec![
+                        remote.into_any_element(),
+                        row("Port", self.field_el(Field::RemotePort, "8200", cx).into_any_element()).into_any_element(),
+                        note("Under /airsplice/lighting: /go, /go/<cue>, /back, /release, /blackout with 1 or 0, /master with 0 to 1. This computer's setting, not the show's.".into()).into_any_element(),
+                    ];
+                    rows.extend(self.remote.problem.clone().map(|e| note(e).text_color(Theme::warning()).into_any_element()));
+                    rows
+                }),
                 section("MIDI Show Control", vec![
                     row("Device ID", self.field_el(Field::MscDevice, "127", cx).into_any_element()).into_any_element(),
                     note("0 to 111 for one device; 127 reaches every device.".into()).into_any_element(),

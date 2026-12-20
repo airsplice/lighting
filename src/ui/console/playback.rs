@@ -4,6 +4,11 @@ use super::*;
 
 impl Console {
     pub(in crate::ui) fn go(&mut self, _: &Go, _: &mut Window, cx: &mut Context<Self>) {
+        self.go_next(cx);
+    }
+
+    /// GO, from the key, the button or a remote.
+    pub(in crate::ui) fn go_next(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
         match self.engine.go(&self.show, now) {
             Some(n) => self.fire(n),
@@ -24,6 +29,10 @@ impl Console {
     }
 
     pub(in crate::ui) fn back(&mut self, _: &Back, _: &mut Window, cx: &mut Context<Self>) {
+        self.go_back(cx);
+    }
+
+    pub(in crate::ui) fn go_back(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
         self.engine.back(&self.show, now);
         self.push_frame();
@@ -31,6 +40,10 @@ impl Console {
     }
 
     pub(in crate::ui) fn release(&mut self, _: &Release, _: &mut Window, cx: &mut Context<Self>) {
+        self.release_cues(cx);
+    }
+
+    pub(in crate::ui) fn release_cues(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
         self.engine.release(&self.show, now);
         self.push_frame();

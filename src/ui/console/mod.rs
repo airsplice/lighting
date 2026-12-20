@@ -32,6 +32,7 @@ mod patch;
 mod playback;
 mod pointer;
 mod programmer;
+mod remote;
 mod selection;
 mod settings;
 mod stage;
@@ -163,11 +164,23 @@ pub struct Console {
     pub(super) bridges: Bridges,
     /// The stage as kept between launches, and whether it is.
     pub(super) remembered: Remembered,
+    /// Remote control over OSC.
+    pub(super) remote: remote::Remote,
     /// A message for the status bar: what a cue sent, or what went wrong.
     pub(super) notice: Option<(String, bool)>,
+    /// The Live view's grid of tiles: where it is scrolled and how wide it was.
+    pub(super) live: LiveGrid,
     /// Playback was moving at the last tick, so the view is redrawn.
     was_busy: bool,
     _ticker: Task<()>,
+}
+
+/// What the Live view keeps between frames to draw only the rows in sight.
+#[derive(Default)]
+pub(super) struct LiveGrid {
+    pub scroll: gpui::UniformListScrollHandle,
+    /// The grid's bounds as last laid out.
+    pub bounds: BoundsCell,
 }
 
 impl Console {
@@ -175,6 +188,7 @@ impl Console {
         let library = Self::new_library(store.as_deref());
         let bridges = Bridges::open(store.as_deref());
         let (remembered, stage) = Remembered::open(store.as_deref());
+        let remote = remote::Remote::open(store.as_deref());
         let (doc, show) = Document::open(store);
         // What changed in the last moment is kept on the way out.
         cx.on_app_quit(|this, _| {
@@ -220,7 +234,9 @@ impl Console {
             midi_ports: Vec::new(),
             bridges,
             remembered,
+            remote,
             notice: None,
+            live: LiveGrid::default(),
             was_busy: false,
             _ticker: ticker,
         };
@@ -293,6 +309,7 @@ impl Console {
         if let Some(fired) = self.engine.tick(&self.show, now) {
             self.fire(fired);
         }
+        self.tick_remote(cx);
         let busy = self.engine.is_busy(now) || self.pointer.drag.is_some();
         self.push_frame();
         self.keep_stage(false);
