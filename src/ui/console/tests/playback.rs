@@ -190,3 +190,48 @@ fn the_stage_is_as_it_was_left_at_the_next_launch_unless_set_to_start_dark(cx: &
     view.read_with(cx, |c, _| assert_eq!((stage(c), c.remembered.on, c.show.cues.len() > 1), ((None, Look::new(), 1.0, false), false, true)));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 2,000 dimmers over four universes, and a cue taking them all to full.
+fn big_rig(view: &gpui::Entity<Console>, cx: &mut VisualTestContext) {
+    view.update(cx, |c, cx| {
+        let mut show = Show::default();
+        for u in 0..4u16 {
+            crate::show::tests::add(&mut show, "airsplice/dimmer", 500, 1 + 500 * u as u32, u + 1, 1);
+        }
+        let moves = (1..=2000u32).map(|ch| (ch, [(Param::INTENSITY, 1.0)].into())).collect();
+        show.cues.push(Cue { number: CueNumber::whole(1), fade: 0.0, moves, ..Cue::default() });
+        c.load_show(show);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_big_rig_draws_only_the_tiles_in_view_and_a_fade_0_cue_is_on_the_wire_in_one_tick(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    big_rig(&view, cx);
+    let drawn = |cx: &mut VisualTestContext| (1..=2000u32).filter(|ch| cx.debug_bounds(Box::leak(format!("tile {ch}").into_boxed_str())).is_some()).collect::<Vec<_>>();
+    let first = drawn(cx);
+    let window = cx.update(|window, _| window.viewport_size());
+    // At 96 px a tile and 82 px a row, no more than the window holds, plus a row or two of slack.
+    let most = ((f32::from(window.width) / 96.).ceil() as usize + 1) * ((f32::from(window.height) / 82.).ceil() as usize + 2);
+    assert!(!first.is_empty() && first.len() <= most, "{} tiles drawn, at most {most} fit", first.len());
+    assert_eq!(first[0], 1);
+    assert!(cx.debug_bounds("tile 2000").is_none(), "the last tile is far below");
+    // One tick of the ticker's work: GO, and the levels are all in the frame.
+    view.update(cx, |c, cx| c.go_next(cx));
+    for u in 1..=4u16 {
+        assert!(view.read_with(cx, |c, _| c.output.frame().universes[&u][..500].iter().all(|&l| l == 255)), "universe {u}");
+    }
+    // Scrolling brings the far tiles in reach, and one can be clicked.
+    view.update(cx, |c, cx| {
+        c.live.scroll.scroll_to_item(usize::MAX >> 16, gpui::ScrollStrategy::Bottom);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let last = drawn(cx);
+    // (The test window keeps the bounds of tiles drawn earlier, so only the new ones are checked.)
+    assert!(last.contains(&2000), "the last tile is drawn once scrolled to");
+    click(cx, "tile 2000", Modifiers::none());
+    assert_eq!(view.read_with(cx, |c, _| c.selected.iter().copied().collect::<Vec<_>>()), [2000]);
+}

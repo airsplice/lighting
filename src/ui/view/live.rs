@@ -2,13 +2,94 @@
 
 use super::*;
 
+const TILE_WIDTH: f32 = 88.;
+const TILE_HEIGHT: f32 = 74.;
+const TILE_GAP: f32 = 8.;
+
 impl Console {
     pub(super) fn render_live(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.show.patch.is_empty() {
             return self.render_welcome(window, cx);
         }
-        let look = self.look();
-        let tiles = self.show.patch.iter().map(|f| {
+        // The grid is as many rows of tiles as the width allows, and only the
+        // rows in sight are made: a rig is thousands of channels.
+        let width = self.live.bounds.get().map_or(f32::from(window.viewport_size().width) - 24., |b| f32::from(b.size.width));
+        let per_row = (((width + TILE_GAP) / (TILE_WIDTH + TILE_GAP)).floor() as usize).max(1);
+        let rows = self.show.patch.len().div_ceil(per_row);
+        let grid = gpui::uniform_list("live-tiles", rows, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            let look = this.look();
+            let patch = &this.show.patch;
+            let patch = &patch[(range.start * per_row).min(patch.len())..(range.end * per_row).min(patch.len())];
+            let mut made = Vec::new();
+            for row in patch.chunks(per_row) {
+                let mut tiles = div().h(px(TILE_HEIGHT + TILE_GAP)).flex().flex_none().items_start().gap(px(TILE_GAP));
+                for f in row {
+                    tiles = tiles.child(this.channel_tile(f, &look, cx));
+                }
+                made.push(tiles);
+            }
+            made
+        }))
+        .track_scroll(self.live.scroll.clone())
+        .size_full();
+        let (cell, used) = (self.live.bounds.clone(), width);
+        let probe = gpui::canvas(
+            move |b, window, _| {
+                cell.set(Some(b));
+                // The width the rows were made for is not this one: again.
+                if (f32::from(b.size.width) - used).abs() >= 1.0 {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        div()
+            .id("live")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(Theme::editor_bg())
+            .p(px(12.))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if !(e.modifiers.shift || e.modifiers.platform) {
+                    this.selected.clear();
+                    cx.notify();
+                }
+            }))
+            .children(self.blind_cue().map(|n| {
+                let on_stage = self.engine.active() == Some(n);
+                div()
+                    .mb(px(12.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(Theme::warning())
+                    .bg(Theme::warning().opacity(0.12))
+                    .text_sm()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(Theme::warning()).child(format!("BLIND  Cue {n}")))
+                    .child(one_line(div().text_color(Theme::text_muted())).child(if on_stage {
+                        "This cue is on stage, so changes show live."
+                    } else {
+                        "Showing this cue's look. Changes go into the cue; the stage is not affected."
+                    }))
+                    .child(button("blind-done", "Done", None, Tone::Plain, true).on_click(cx.listener(|this, _, window, cx| this.toggle_blind(&Blind, window, cx))))
+            }))
+            .child(div().relative().flex_1().min_h_0().child(grid).child(probe))
+            .into_any_element()
+    }
+
+    /// One channel's tile.
+    fn channel_tile(&self, f: &crate::show::Fixture, look: &crate::engine::Look, cx: &mut Context<Self>) -> impl IntoElement {
             let channel = f.channel;
             let selected = self.selected.contains(&channel);
             // The first control doing each shared parameter's job.
@@ -35,8 +116,8 @@ impl Console {
             div()
                 .id(("tile", channel as usize))
                 .debug_selector(move || format!("tile {channel}"))
-                .w(px(88.))
-                .h(px(74.))
+                .w(px(TILE_WIDTH))
+                .h(px(TILE_HEIGHT))
                 .flex()
                 .flex_col()
                 .justify_between()
@@ -77,44 +158,6 @@ impl Console {
                         .when_some(detail, |el, d| el.child(one_line(div().text_xs().text_color(color_source.map_or(Theme::text_placeholder(), source_color))).child(d)))
                         .when_some(color_source.filter(|_| has_color), |el, s| el.child(div().size(px(5.)).rounded_full().bg(source_color(s)))),
                 )
-        }).collect::<Vec<_>>();
-        div()
-            .id("live")
-            .flex_1()
-            .min_w_0()
-            .overflow_y_scroll()
-            .bg(Theme::editor_bg())
-            .p(px(12.))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                if !(e.modifiers.shift || e.modifiers.platform) {
-                    this.selected.clear();
-                    cx.notify();
-                }
-            }))
-            .children(self.blind_cue().map(|n| {
-                let on_stage = self.engine.active() == Some(n);
-                div()
-                    .mb(px(12.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(Theme::warning())
-                    .bg(Theme::warning().opacity(0.12))
-                    .text_sm()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(Theme::warning()).child(format!("BLIND  Cue {n}")))
-                    .child(one_line(div().text_color(Theme::text_muted())).child(if on_stage {
-                        "This cue is on stage, so changes show live."
-                    } else {
-                        "Showing this cue's look. Changes go into the cue; the stage is not affected."
-                    }))
-                    .child(button("blind-done", "Done", None, Tone::Plain, true).on_click(cx.listener(|this, _, window, cx| this.toggle_blind(&Blind, window, cx))))
-            }))
-            .child(div().flex().flex_wrap().gap(px(8.)).children(tiles))
-            .into_any_element()
     }
 
     pub(super) fn render_welcome(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

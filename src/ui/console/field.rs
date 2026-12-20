@@ -56,6 +56,8 @@ pub enum Field {
     MscDevice,
     /// The address of a Philips Hue bridge to pair.
     HueHost,
+    /// The port OSC remote control is heard on.
+    RemotePort,
     /// A value in the programmer, for the selected channels.
     Param(Param),
     /// The selected channels' color as hex, hue, saturation, brightness.
@@ -72,7 +74,7 @@ impl Field {
 
     /// Says where something is on this computer's network, not in the show.
     pub fn is_local(self) -> bool {
-        self == Field::HueHost
+        matches!(self, Field::HueHost | Field::RemotePort)
     }
 
     /// Sets the programmer, not the show.

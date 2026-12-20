@@ -34,6 +34,11 @@ impl Console {
             .text_xs()
             .child(div().flex().items_center().gap(px(6.)).child(icon(Icon::Remote, px(12.), if dmx.1 { Theme::error() } else { Theme::text_muted() })).child(item(dmx.0, dmx.1)))
             .child(item(format!("OSC {}:{}", out.osc_host, out.osc_port), false))
+            .children(match (&self.remote.problem, self.remote.port()) {
+                (Some(e), _) => Some(item(format!("OSC in: {e}"), true)),
+                (None, Some(port)) => Some(item(format!("OSC in {port}"), false)),
+                (None, None) => None,
+            })
             // An OSC or MIDI fixture not reached.
             .children(self.output.fixture_problems().into_iter().next().map(|(to, e)| item(format!("{to}: {e}"), true)))
             .child(match self.output.midi_status() {

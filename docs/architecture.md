@@ -7,6 +7,7 @@ layers below it.
 |---|---|---|---|
 | UI | `src/ui/` | everything below, GPUI | the window: state, what the user does, drawing |
 | Output | `src/output/` | `show` | sends DMX (network or USB), fixtures' OSC and MIDI, Philips Hue lights' states, and cues' OSC and MIDI Show Control |
+| Remote | `src/remote.rs` | `show` | hears OSC and turns it into playback commands; its settings, kept on this computer |
 | Playback | `src/engine.rs` | `show` | tracking, fades, GO and BACK, recording, what goes on the wire (DMX levels, OSC and MIDI values, Hue states) |
 | Show | `src/show/` | `airsplice-file`, `crates/fixture` | the show itself, its fixture library, and its file |
 | Fixture types | `crates/fixture/` | nothing in this repository | fixture types (DMX, OSC, MIDI and Hue modes and their controls), the Open Fixture Library converted and bundled, GDTF import |
@@ -34,6 +35,7 @@ Rules that hold the layers apart:
 | `dmx <port>` | with a USB interface: sends its universe about 40 times a second (a Pro message, or an Open DMX break, mark and frame), reopening the port every 2 s while it fails |
 | `hue` | one for each paired Philips Hue bridge: lists its lights and entertainment areas, sends one light at a time its latest state, at most ten a second, and starts, watches and stops the stream |
 | `hue stream` | while a bridge is streamed to: sends its entertainment area's lights their states 50 times a second |
+| `remote-osc` | while remote control is on: reads OSC from its UDP port and queues the commands; the UI's ticker carries out at most 32 a tick |
 | `hue pairing` | while pairing: asks the bridge for a key each second until its button is pressed |
 
 OSC and MIDI Show Control are sent from the UI thread when a cue goes: one
@@ -121,6 +123,7 @@ airsplice-player's: change them in both repositories together.
 | Where | What |
 |---|---|
 | beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models |
+| `src/remote.rs` | OSC decoded, malformed packets, and the listener on a port of its own |
 | `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area |
 | `src/output/mod.rs` | DMX and OSC reaching a socket on this computer, on ports of their own |
 | `src/output/hue/` | pairing, fades and streaming against a stand-in bridge on this computer, over TLS and DTLS; with `cargo test -- --ignored openssl`, the DTLS handshake against OpenSSL's server |

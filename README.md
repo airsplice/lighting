@@ -5,7 +5,7 @@ like [airsplice-player](https://github.com/airsplice/player). It works the
 way theatre consoles do (channels, a tracking cue list, GO and BACK) and
 is meant to be easy to start with. It sends DMX over Art-Net, sACN or a USB
 interface, drives fixtures that take OSC or MIDI and Philips Hue lights,
-and sends OSC and MIDI Show Control from cues.
+sends OSC and MIDI Show Control from cues, and takes GO and BACK over OSC.
 
 ```sh
 cargo run --release
@@ -158,6 +158,30 @@ a fade, as desks do.
 | Cmd-N, Cmd-O, Cmd-S, Cmd-Shift-S | New, open, save, save as |
 
 Single keys do nothing while typing in a field, so Space types a space there.
+
+## Remote control
+
+Show software and control surfaces can run playback over OSC. Switch it on
+in Settings > Show control > Remote control; it is off until you do. The
+port is 8200 unless changed, so the console can run beside
+airsplice-player (8000) and airsplice-graphics (8100). Whether it listens,
+and the port, belong to this computer, not the show.
+
+Everything is under `/airsplice/lighting`:
+
+| Address | Arguments | Does |
+|---|---|---|
+| `/go` | none, or a button's press | GO |
+| `/go/<cue>` | none, or a button's press | go to that cue: `/go/2`, `/go/2.5` |
+| `/back` | none, or a button's press | BACK |
+| `/release` | none, or a button's press | fade the cue list out |
+| `/blackout` | 1 or 0; none flips it | Blackout on or off |
+| `/master` | 0 to 1 | the grand master |
+
+A button that sends 1 when pressed and 0 when released fires once, on the
+press. A cue is named in the address, not as an argument, so a button's 1
+on `/go` is GO and not cue 1. Anyone on the network who can reach the port
+can run the show: there is no password, as with OSC everywhere.
 
 ## Output
 
