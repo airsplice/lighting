@@ -24,7 +24,7 @@ impl Console {
     /// The look the channels show: the cue being edited blind, or the stage.
     pub(in crate::ui) fn look(&self) -> Look {
         match self.blind_cue() {
-            Some(n) => engine::tracked(&self.show, Some(n)),
+            Some(n) => self.engine.tracked_at(&self.show, n),
             None => self.engine.look(&self.show, self.now()),
         }
     }

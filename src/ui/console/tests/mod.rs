@@ -4,6 +4,7 @@
 
 mod cues;
 mod files;
+mod frame_timing;
 mod hue;
 mod library;
 mod patch;

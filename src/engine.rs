@@ -15,7 +15,9 @@
 //! Every function takes the time (`now`, in seconds) rather than reading a
 //! clock, so playback is exact and testable.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,10 @@ use crate::show::{Cue, CueNumber, Param, Show};
 pub type Key = (u32, Param);
 /// Values by channel and parameter.
 pub type Look = BTreeMap<Key, f32>;
+
+/// The most a follow that fires late is taken to have started before now,
+/// in seconds.
+pub const FOLLOW_CATCH_UP: f64 = 0.5;
 
 /// Seconds BACK and RELEASE take.
 pub const BACK_TIME: f64 = 1.0;
@@ -45,6 +51,7 @@ pub fn tracked(show: &Show, active: Option<CueNumber>) -> Look {
 /// Write `values` into the cue at `at`, cue only: the next cue is given
 /// any value it relied on carrying through, so later cues keep their looks.
 pub fn write(show: &mut Show, at: usize, values: &Look) {
+    show.stamp();
     let before = tracked(show, Some(show.cues[at].number));
     if let Some(next) = show.cues.get_mut(at + 1) {
         for key in values.keys() {
@@ -126,10 +133,118 @@ impl Default for Stage {
     }
 }
 
+#[derive(Clone)]
 struct Fade {
-    from: Look,
+    /// Shared, not copied, when the engine is (see `Engine::replica`).
+    from: Arc<Look>,
     start: f64,
     time: f64,
+}
+
+/// The look with the cues up to the active one played, worked out once and
+/// kept while neither the active cue nor the show changes: `tracked` walks
+/// every cue from the first, which is too much to do on every frame.
+#[derive(Clone)]
+struct Memo {
+    active: Option<CueNumber>,
+    /// Of the show it was worked out from (see `Show::stamp`).
+    revision: u64,
+    /// Shared, not copied, when the engine is (see `Engine::replica`).
+    look: Arc<Look>,
+    /// Whether each value of `look`, in its order, jumps instead of fading.
+    snaps: Arc<Vec<bool>>,
+}
+
+impl Memo {
+    fn new(show: &Show, active: Option<CueNumber>) -> Memo {
+        let look = tracked(show, active);
+        let snaps = snapping(show, &look);
+        Memo { active, revision: show.revision(), look: Arc::new(look), snaps: Arc::new(snaps) }
+    }
+
+    /// Play on to the later cue `to` from where the look is: `tracked` is
+    /// the cues applied in order, so the cues after the one it is at, up to
+    /// `to`, are all that is left to apply (a GO is one cue's moves, not the
+    /// whole list's).
+    fn advance(&mut self, show: &Show, to: CueNumber) {
+        let look = Arc::make_mut(&mut self.look);
+        for cue in cues_between(show, self.active, to) {
+            apply(look, cue);
+        }
+        self.active = Some(to);
+    }
+}
+
+/// Whether `to` is a cue after `from` (the start of the list, with none).
+fn is_after(from: Option<CueNumber>, to: Option<CueNumber>) -> bool {
+    match (from, to) {
+        (None, Some(_)) => true,
+        (Some(from), Some(to)) => from < to,
+        _ => false,
+    }
+}
+
+/// The cues after `from` (the first, with none) up to and including `to`.
+fn cues_between(show: &Show, from: Option<CueNumber>, to: CueNumber) -> impl Iterator<Item = &Cue> {
+    let start = show.cues.partition_point(|c| from.is_some_and(|from| c.number <= from));
+    show.cues[start..].iter().take_while(move |c| c.number <= to)
+}
+
+/// Where each value in a cue's look comes from (`cue_source`), for every
+/// value at once, kept while the show and the cue stay the same and played
+/// on from there to a later cue.
+struct Sources {
+    /// The cue the sources are of (none: nothing played yet).
+    number: Option<CueNumber>,
+    /// Of the show they were worked out from.
+    revision: u64,
+    home: Look,
+    /// What each value moved by a cue so far was set to.
+    values: Look,
+    /// Those moved by a cue so far, and whether by the cue itself.
+    kinds: BTreeMap<Key, Source>,
+    /// Those the cue itself moved, which become tracked after it.
+    own: Vec<Key>,
+}
+
+impl Sources {
+    fn new(show: &Show) -> Sources {
+        Sources { number: None, revision: show.revision(), home: show.home(), values: Look::new(), kinds: BTreeMap::new(), own: Vec::new() }
+    }
+
+    /// Play on to the later cue `to`, as `cue_source` goes through the cues.
+    fn advance(&mut self, show: &Show, to: CueNumber) {
+        for key in self.own.drain(..) {
+            self.kinds.insert(key, Source::Tracked);
+        }
+        for cue in cues_between(show, self.number, to) {
+            for (channel, moves) in &cue.moves {
+                for (param, v) in moves {
+                    let key = (*channel, *param);
+                    let before = self.values.get(&key).or_else(|| self.home.get(&key)).copied().unwrap_or(0.0);
+                    let kind = if cue.number == to {
+                        self.own.push(key);
+                        if *v >= before { Source::Up } else { Source::Down }
+                    } else {
+                        Source::Tracked
+                    };
+                    self.kinds.insert(key, kind);
+                    self.values.insert(key, *v);
+                }
+            }
+        }
+        self.number = Some(to);
+    }
+}
+
+/// Whether each value of `look` snaps (`Show::snaps`), in its order, with
+/// each fixture and control found once.
+fn snapping(show: &Show, look: &Look) -> Vec<bool> {
+    let mut fixtures = HashMap::new();
+    for f in &show.patch {
+        fixtures.entry(f.channel).or_insert(f);
+    }
+    look.keys().map(|(channel, param)| fixtures.get(channel).and_then(|f| show.mode_of(f)).and_then(|m| m.control(param.name())).is_some_and(|c| crate::show::param::snaps(c.attribute))).collect()
 }
 
 #[derive(Default)]
@@ -147,6 +262,13 @@ pub struct Engine {
     /// 0 to 1: scales every intensity.
     pub grand_master: f32,
     pub blackout: bool,
+    /// The active cue's tracked look; see `Memo`. Every way to change a show
+    /// stamps it, which is how a stale one is told from a current one.
+    memo: RefCell<Option<Memo>>,
+    /// Where the values of the cue last asked about come from.
+    sources: RefCell<Option<Sources>>,
+    /// The look of the cue last shown blind, when it is not the active one.
+    blind: RefCell<Option<(CueNumber, u64, Look)>>,
 }
 
 impl Engine {
@@ -171,6 +293,49 @@ impl Engine {
             grand_master: stage.grand_master.clamp(0.0, 1.0),
             blackout: stage.blackout,
             ..Default::default()
+        }
+    }
+
+    /// A copy to play from on another thread: the same stage at every
+    /// moment, sharing the looks that are kept and not copying them.
+    pub fn replica(&self) -> Engine {
+        Engine {
+            programmer: self.programmer.clone(),
+            active: self.active,
+            fade: self.fade.clone(),
+            follow_at: self.follow_at,
+            hold: self.hold.clone(),
+            grand_master: self.grand_master,
+            blackout: self.blackout,
+            memo: RefCell::new(self.memo.borrow().clone()),
+            sources: RefCell::new(None),
+            blind: RefCell::new(None),
+        }
+    }
+
+    /// Take where playback has got to from `other`, which has been playing
+    /// the same show: its cue, fade, follow, masters and blackout. What is
+    /// set by hand here stays.
+    pub fn adopt(&mut self, other: &Engine) {
+        self.active = other.active;
+        self.fade = other.fade.clone();
+        self.follow_at = other.follow_at;
+        self.hold = other.hold.clone();
+        self.grand_master = other.grand_master;
+        self.blackout = other.blackout;
+        self.share_kept(other);
+    }
+
+    /// Use `other`'s kept look of the active cue where this engine has none
+    /// for it, so that it is not worked out twice. It is still checked
+    /// against the show before it is used.
+    pub fn share_kept(&self, other: &Engine) {
+        let mut memo = self.memo.borrow_mut();
+        if memo.as_ref().is_some_and(|m| m.active == self.active) {
+            return;
+        }
+        if let Some(theirs) = other.memo.borrow().as_ref().filter(|m| m.active == self.active) {
+            *memo = Some(theirs.clone());
         }
     }
 
@@ -206,25 +371,48 @@ impl Engine {
         self.is_fading(now) || self.follow_at.is_some()
     }
 
+    /// Run `f` on the active cue's tracked look and which of its values
+    /// snap, as `tracked` and `Show::snaps` give them: kept from the last
+    /// time while the active cue and the show are the same. A kept look that
+    /// is not what `tracked` gives now is a bug (a show changed without
+    /// being stamped), which debug builds stop on.
+    fn with_tracked<R>(&self, show: &Show, f: impl FnOnce(&Look, &[bool]) -> R) -> R {
+        let mut memo = self.memo.borrow_mut();
+        let current = memo.as_ref().is_some_and(|m| m.active == self.active && m.revision == show.revision());
+        if !current {
+            // A later cue of the same show is played on from where the look is.
+            match (memo.as_mut().filter(|m| m.revision == show.revision() && is_after(m.active, self.active)), self.active) {
+                (Some(m), Some(to)) => m.advance(show, to),
+                _ => *memo = Some(Memo::new(show, self.active)),
+            }
+        }
+        if cfg!(debug_assertions) {
+            let m = memo.as_ref().unwrap();
+            assert!(*m.look == tracked(show, self.active), "the kept look of cue {:?} is stale: the show was changed without being stamped", self.active);
+            assert!(m.look.keys().zip(m.snaps.iter()).all(|(k, s)| *s == show.snaps(k.0, k.1)), "the kept snaps are stale: the show was changed without being stamped");
+        }
+        let m = memo.as_ref().unwrap();
+        f(&m.look, &m.snaps)
+    }
+
     /// Playback's look at `now`, without the programmer.
     pub fn playback(&self, show: &Show, now: f64) -> Look {
-        let mut target = tracked(show, self.active);
-        if let Some(hold) = &self.hold {
-            for (key, v) in target.iter_mut() {
-                *v = hold.get(key).copied().unwrap_or(*v);
+        self.with_tracked(show, |tracked, snaps| {
+            if let Some(hold) = &self.hold {
+                return tracked.iter().map(|(key, v)| (*key, hold.get(key).copied().unwrap_or(*v))).collect();
             }
-            return target;
-        }
-        let Some(fade) = &self.fade else { return target };
-        let p = if fade.time <= 0.0 { 1.0 } else { ((now - fade.start) / fade.time).clamp(0.0, 1.0) as f32 };
-        target
-            .into_iter()
-            .map(|(key, to)| {
-                let from = fade.from.get(&key).copied().unwrap_or(to);
-                let v = if show.snaps(key.0, key.1) { to } else { from + (to - from) * p };
-                (key, v)
-            })
-            .collect()
+            let Some(fade) = &self.fade else { return tracked.clone() };
+            let p = if fade.time <= 0.0 { 1.0 } else { ((now - fade.start) / fade.time).clamp(0.0, 1.0) as f32 };
+            tracked
+                .iter()
+                .zip(snaps)
+                .map(|((key, to), snap)| {
+                    let from = fade.from.get(key).copied().unwrap_or(*to);
+                    let v = if *snap { *to } else { from + (to - from) * p };
+                    (*key, v)
+                })
+                .collect()
+        })
     }
 
     /// What is on stage at `now`: the programmer over playback. Levels
@@ -244,16 +432,52 @@ impl Engine {
             return Source::Manual;
         }
         match self.active {
-            Some(active) => cue_source(show, key, active),
+            Some(active) => self.cue_source(show, key, active),
             None => Source::Home,
         }
+    }
+
+    /// `cue_source`, from what is kept for the cue and the show: that walks
+    /// the cue list and builds the home look for every value asked about,
+    /// which the views do for every value they show, every frame.
+    pub fn cue_source(&self, show: &Show, key: Key, number: CueNumber) -> Source {
+        let mut memo = self.sources.borrow_mut();
+        let current = memo.as_ref().is_some_and(|m| m.revision == show.revision() && m.number == Some(number));
+        if !current {
+            match memo.as_mut().filter(|m| m.revision == show.revision() && is_after(m.number, Some(number))) {
+                Some(m) => m.advance(show, number),
+                None => {
+                    let mut m = Sources::new(show);
+                    m.advance(show, number);
+                    *memo = Some(m);
+                }
+            }
+        }
+        let found = memo.as_ref().unwrap().kinds.get(&key).copied().unwrap_or(Source::Home);
+        debug_assert_eq!(found, cue_source(show, key, number), "the kept source of {key:?} in cue {number} is stale: the show was changed without being stamped");
+        found
+    }
+
+    /// The look of cue `number` (see `tracked`), kept for the one last asked
+    /// about: what is on stage's own is kept already.
+    pub fn tracked_at(&self, show: &Show, number: CueNumber) -> Look {
+        if self.active == Some(number) {
+            return self.with_tracked(show, |look, _| look.clone());
+        }
+        let mut memo = self.blind.borrow_mut();
+        if !memo.as_ref().is_some_and(|(n, revision, _)| *n == number && *revision == show.revision()) {
+            *memo = Some((number, show.revision(), tracked(show, Some(number))));
+        }
+        let look = &memo.as_ref().unwrap().2;
+        debug_assert!(*look == tracked(show, Some(number)), "the kept look of cue {number} is stale: the show was changed without being stamped");
+        look.clone()
     }
 
     fn fade_to(&mut self, show: &Show, active: Option<CueNumber>, time: f64, now: f64) {
         let from = self.playback(show, now);
         self.active = active;
         self.hold = None;
-        self.fade = Some(Fade { from, start: now, time });
+        self.fade = Some(Fade { from: Arc::new(from), start: now, time });
     }
 
     fn start(&mut self, show: &Show, number: CueNumber, now: f64) -> Option<CueNumber> {
@@ -292,15 +516,26 @@ impl Engine {
         }
     }
 
-    /// Move time on: finishes fades and starts follows. The cue a follow
-    /// went to.
-    pub fn tick(&mut self, show: &Show, now: f64) -> Option<CueNumber> {
+    /// Move time on for fades alone: one that has finished is done with,
+    /// and the stage is the cue's own look from then on.
+    pub fn settle(&mut self, now: f64) {
         if self.fade.as_ref().is_some_and(|_| !self.is_fading(now)) {
             self.fade = None;
         }
-        if self.follow_at.is_some_and(|at| now >= at) {
+    }
+
+    /// Move time on: finishes fades and starts follows. The cue a follow
+    /// went to.
+    pub fn tick(&mut self, show: &Show, now: f64) -> Option<CueNumber> {
+        self.settle(now);
+        if let Some(at) = self.follow_at.filter(|at| now >= *at) {
             self.follow_at = None;
-            return self.go(show, now);
+            // From when it was due, not from this tick, which is always a
+            // little after: a chain of follows would run later with every
+            // cue, by a tick each, and by far more when the console is busy.
+            // Not from long ago, though: after a stall the chain picks up
+            // within `FOLLOW_CATCH_UP`, it does not replay what was missed.
+            return self.go(show, at.max(now - FOLLOW_CATCH_UP));
         }
         None
     }
@@ -312,6 +547,7 @@ impl Engine {
     /// programmer clears (its values are the cue's now); recorded anywhere
     /// else, the programmer stays on stage until cleared.
     pub fn record(&mut self, show: &mut Show, after: Option<CueNumber>) -> Result<CueNumber> {
+        show.stamp();
         let anchor = after.or(self.active);
         let at = match anchor {
             None => show.cues.len(),
@@ -337,6 +573,7 @@ impl Engine {
     /// keep their looks. The programmer clears when the cue is active;
     /// otherwise it stays on stage until cleared.
     pub fn update(&mut self, show: &mut Show, number: Option<CueNumber>) -> Result<CueNumber> {
+        show.stamp();
         let Some(number) = number.or(self.active) else {
             bail!("no cue to update: go to a cue or select one");
         };
@@ -352,6 +589,7 @@ impl Engine {
     /// Number every cue 1, 2, 3 and on, in order. The active cue follows
     /// its new number. Returns the old and new numbers of those that moved.
     pub fn renumber_all(&mut self, show: &mut Show) -> Vec<(CueNumber, CueNumber)> {
+        show.stamp();
         let mut moved = Vec::new();
         for (i, cue) in show.cues.iter_mut().enumerate() {
             let to = CueNumber::whole(i as u32 + 1);
@@ -384,6 +622,7 @@ impl Engine {
     pub fn delete(&mut self, show: &mut Show, number: CueNumber, now: f64) {
         let Some(at) = show.cues.iter().position(|c| c.number == number) else { return };
         let on_stage = self.playback(show, now);
+        show.stamp();
         let cue = show.cues.remove(at);
         if let Some(next) = show.cues.get_mut(at) {
             for (channel, values) in &cue.moves {
@@ -406,6 +645,7 @@ impl Engine {
     /// Set a cue's number, keeping the list in order. The active cue
     /// follows its new number.
     pub fn renumber(&mut self, show: &mut Show, from: CueNumber, to: CueNumber) -> Result<()> {
+        show.stamp();
         if from == to {
             return Ok(());
         }
@@ -577,6 +817,37 @@ mod tests {
         e.go_to(&show, CueNumber::whole(1), 4.0);
         e.back(&show, 4.5);
         assert_eq!(e.tick(&show, 10.0), None);
+    }
+
+    #[test]
+    fn follows_keep_their_own_time_when_ticks_come_late() {
+        let mut show = rig();
+        show.cues = vec![
+            Cue { follow: Some(0.4), ..cue(1, 0.0, &[]) },
+            Cue { follow: Some(0.4), ..cue(2, 0.0, &[]) },
+            Cue { follow: Some(0.4), ..cue(3, 0.0, &[]) },
+            cue(4, 1.0, &[(2, Param::INTENSITY, 1.0)]),
+        ];
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        // Every tick a tenth of a second after its cue was due: the cues
+        // still go 0.4 s apart, not 0.5.
+        assert_eq!(e.tick(&show, 0.5), Some(CueNumber::whole(2)));
+        assert_eq!(e.tick(&show, 0.79), None);
+        assert_eq!(e.tick(&show, 0.9), Some(CueNumber::whole(3)));
+        assert_eq!(e.tick(&show, 1.3), Some(CueNumber::whole(4)));
+        // And the last one's fade began when it was due, at 1.2.
+        assert!((at(&e, &show, 1.7, I2) - 0.5).abs() < 1e-6);
+        // After a stall the chain picks up from just before now: it does
+        // not run through everything that was missed at once.
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        // Cue 2 is taken to have gone at 9.5, so cue 3 was due at 9.9 and
+        // goes at once; cue 4 is then due at 10.3 and waits for it.
+        assert_eq!(e.tick(&show, 10.0), Some(CueNumber::whole(2)));
+        assert_eq!(e.tick(&show, 10.0), Some(CueNumber::whole(3)));
+        assert_eq!(e.tick(&show, 10.2), None);
+        assert_eq!(e.tick(&show, 10.3), Some(CueNumber::whole(4)));
     }
 
     #[test]
@@ -769,5 +1040,425 @@ mod tests {
         let empty = Engine::restore(&Show::default(), stage);
         assert_eq!((empty.active(), empty.programmer.len(), empty.grand_master), (None, 0, 0.8));
         assert_eq!(Stage::default(), Engine::new().stage());
+    }
+
+    /// A festival rig: 12-channel washes, 10-channel pars and 127-channel
+    /// pixel tubes over 16 universes, with `cues` cues each moving a quarter
+    /// to a half of it, three values a fixture. Deterministic.
+    fn festival(cues: u32) -> Show {
+        use airsplice_fixture::{Control, Destination, FixtureType, Mode, Protocol};
+        use Attribute::*;
+        let kind = |key: &str, controls: Vec<Control>| {
+            let channels = controls.iter().filter_map(|c| match &c.address {
+                airsplice_fixture::Address::Dmx(ch) => ch.iter().max().copied(),
+                _ => None,
+            });
+            let n = channels.max().unwrap_or(1);
+            FixtureType { key: key.into(), manufacturer: "Test".into(), model: key.into(), modes: vec![Mode { name: format!("{n} channels"), protocol: Protocol::Dmx, controls }] }
+        };
+        let wash = kind(
+            "test/wash",
+            vec![
+                Control::dmx("Pan", Pan, vec![1, 2]),
+                Control::dmx("Tilt", Tilt, vec![3, 4]),
+                Control::dmx("Intensity", Intensity, vec![5]),
+                Control::dmx("Red", Red, vec![6]),
+                Control::dmx("Green", Green, vec![7]),
+                Control::dmx("Blue", Blue, vec![8]),
+                Control::dmx("White", White, vec![9]),
+                Control::dmx("Color wheel", ColorWheel, vec![10]),
+                Control::dmx("Gobo", Gobo, vec![11]),
+                Control::dmx("Shutter", Shutter, vec![12]),
+            ],
+        );
+        let par = kind(
+            "test/par",
+            vec![
+                Control::dmx("Intensity", Intensity, vec![1]),
+                Control::dmx("Red", Red, vec![2]),
+                Control::dmx("Green", Green, vec![3]),
+                Control::dmx("Blue", Blue, vec![4]),
+                Control::dmx("White", White, vec![5]),
+                Control::dmx("Amber", Amber, vec![6]),
+                Control::dmx("UV", Uv, vec![7]),
+                Control::dmx("Shutter", Shutter, vec![8]),
+                Control::dmx("Speed", Speed, vec![9]),
+                Control::dmx("Effect", Effect, vec![10]),
+            ],
+        );
+        let mut tube = vec![Control::dmx("Intensity", Intensity, vec![1])];
+        for px in 0..42u16 {
+            tube.push(Control::dmx(&format!("Pixel {px} red"), Red, vec![2 + px * 3]));
+            tube.push(Control::dmx(&format!("Pixel {px} green"), Green, vec![3 + px * 3]));
+            tube.push(Control::dmx(&format!("Pixel {px} blue"), Blue, vec![4 + px * 3]));
+        }
+        let tube = kind("test/tube", tube);
+        let mut show = Show::default();
+        // 12 tubes, 150 washes, 480 pars: 642 fixtures.
+        let mut order: Vec<&FixtureType> = Vec::new();
+        order.extend(std::iter::repeat_n(&tube, 12));
+        order.extend(std::iter::repeat_n(&wash, 150));
+        order.extend(std::iter::repeat_n(&par, 480));
+        for t in order {
+            let mode = t.modes[0].clone();
+            let footprint = mode.footprint();
+            let (universe, address) = (1..=16u16).find_map(|u| show.next_address(u, footprint).map(|a| (u, a))).expect("the rig fits in 16 universes");
+            let channel = show.next_channel();
+            show.add_fixtures(t, &mode.name, 1, channel, Destination::Dmx { universe, address }).unwrap();
+        }
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let params: Vec<(u32, Vec<Param>)> = show.patch.iter().map(|f| (f.channel, show.params(f).into_iter().map(|i| i.param).collect())).collect();
+        for n in 1..=cues {
+            let mut moves = Moves::new();
+            let share = 25 + next() % 26;
+            for (channel, available) in &params {
+                if next() % 100 >= share {
+                    continue;
+                }
+                for _ in 0..3 {
+                    let param = available[(next() % available.len() as u64) as usize];
+                    moves.entry(*channel).or_default().insert(param, (next() % 1001) as f32 / 1000.0);
+                }
+            }
+            show.cues.push(Cue { number: CueNumber::whole(n), fade: 0.0, moves, ..Cue::default() });
+        }
+        show
+    }
+
+    fn per_call(label: &str, runs: u32, mut f: impl FnMut() -> u64) {
+        let start = std::time::Instant::now();
+        let mut sum = 0;
+        for _ in 0..runs {
+            sum ^= f();
+        }
+        let each = start.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+        println!("{label:<44} {each:9.3} ms/call  (output hash {sum:016x})");
+    }
+
+    fn hash(r: &Rendered) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for (u, d) in &r.universes {
+            u.hash(&mut h);
+            d.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Timing of `render` on a festival-sized show. Run with
+    /// `cargo test --release --locked festival_render_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a timing, slow in debug builds"]
+    fn festival_render_timing() {
+        let show = festival(2100);
+        println!("{} fixtures, {} cues, {} values per look", show.patch.len(), show.cues.len(), show.home().len());
+        let last = show.cues.last().unwrap().number;
+        let mut early = Engine::new();
+        early.go_to(&show, CueNumber::whole(10), 0.0);
+        let mut late = Engine::new();
+        late.go_to(&show, last, 0.0);
+        let mut fading = Engine::new();
+        fading.go_to(&show, CueNumber::whole(2099), 0.0);
+        let mut cue = show.cues.last().unwrap().clone();
+        cue.fade = 2.0;
+        let mut show_fade = show.clone();
+        *show_fade.cues.last_mut().unwrap() = cue;
+        fading.go_to(&show_fade, last, 10.0);
+        let first = |label: &str, e: &Engine, show: &Show, now: f64| {
+            let start = std::time::Instant::now();
+            e.render(show, now);
+            println!("{label:<44} {:9.3} ms (the first call after a GO or an edit)", start.elapsed().as_secs_f64() * 1000.0);
+        };
+        first("render, first call at cue 10", &early, &show, 100.0);
+        first("render, first call at the last cue", &late, &show, 100.0);
+        first("render, first call mid-fade at the last cue", &fading, &show_fade, 11.0);
+        per_call("render, holding at cue 10", 21, || hash(&early.render(&show, 100.0)));
+        per_call("render, holding at the last cue (2100)", 21, || hash(&late.render(&show, 100.0)));
+        per_call("render, mid-fade (1 s of 2) at the last cue", 21, || hash(&fading.render(&show_fade, 11.0)));
+        per_call("  of which tracked() at the last cue", 5, || tracked(&show, Some(last)).len() as u64);
+        per_call("  of which show.home()", 20, || show.home().len() as u64);
+    }
+
+    /// What `playback` did before it kept the tracked look: the reference the
+    /// kept one must match to the bit.
+    fn playback_by_the_book(e: &Engine, show: &Show, now: f64) -> Look {
+        let mut target = tracked(show, e.active);
+        if let Some(hold) = &e.hold {
+            for (key, v) in target.iter_mut() {
+                *v = hold.get(key).copied().unwrap_or(*v);
+            }
+            return target;
+        }
+        let Some(fade) = &e.fade else { return target };
+        let p = if fade.time <= 0.0 { 1.0 } else { ((now - fade.start) / fade.time).clamp(0.0, 1.0) as f32 };
+        target
+            .into_iter()
+            .map(|(key, to)| {
+                let from = fade.from.get(&key).copied().unwrap_or(to);
+                let v = if show.snaps(key.0, key.1) { to } else { from + (to - from) * p };
+                (key, v)
+            })
+            .collect()
+    }
+
+    /// The kept look is what the book gives, at every time, and so are the
+    /// bytes sent.
+    fn assert_current(e: &Engine, show: &Show, why: &str) {
+        for now in [0.0, 0.3, 1.0, 2.5, 100.0] {
+            assert_eq!(e.playback(show, now), playback_by_the_book(e, show, now), "{why}, at {now}");
+        }
+    }
+
+    #[test]
+    fn the_kept_look_matches_the_book_through_fades_and_snaps() {
+        let mut show = Show::default();
+        add(&mut show, "airsplice/player", 1, 1, 1, 1);
+        add(&mut show, "airsplice/rgb-dimmer", 2, 10, 1, 10);
+        let clip = (1, Param::CLIP);
+        let level = (10, Param::INTENSITY);
+        show.cues = vec![cue(1, 2.0, &[(1, Param::CLIP, 0.5), (10, Param::INTENSITY, 1.0)]), cue(2, 2.0, &[(1, Param::CLIP, 0.25), (10, Param::INTENSITY, 0.25), (11, Param::RED, 0.5)])];
+        let mut e = Engine::new();
+        assert_current(&e, &show, "nothing active");
+        e.go(&show, 0.0);
+        assert_current(&e, &show, "in cue 1");
+        assert_eq!(e.look(&show, 1.0)[&clip], 0.5, "a clip snaps");
+        assert_eq!(e.look(&show, 1.0)[&level], 0.5, "an intensity fades");
+        e.go(&show, 1.0);
+        assert_current(&e, &show, "in cue 2");
+        e.back(&show, 1.5);
+        assert_current(&e, &show, "back");
+        e.release(&show, 2.0);
+        assert_current(&e, &show, "released");
+        e.go_to(&show, CueNumber::whole(2), 3.0);
+        e.delete(&mut show, CueNumber::whole(2), 3.5);
+        assert!(e.hold.is_some());
+        assert_current(&e, &show, "held after a delete");
+        let at = |e: &Engine, show: &Show, now: f64| hash(&e.render(show, now));
+        assert_eq!(at(&e, &show, 4.0), hash(&Engine { memo: Default::default(), ..Engine::restore(&show, e.stage()) }.render(&show, 4.0)), "the bytes sent");
+    }
+
+    #[test]
+    fn the_kept_look_is_not_stale_after_any_edit() {
+        let mut show = rig();
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)]), cue(2, 0.0, &[(1, Param::INTENSITY, 0.8), (2, Param::INTENSITY, 0.3)]), cue(3, 0.0, &[(2, Param::INTENSITY, 0.6)])];
+        let mut e = Engine::new();
+        e.go_to(&show, CueNumber::whole(2), 0.0);
+        // The kept look, which is what playback settles to.
+        let on_stage = |e: &Engine, show: &Show| e.with_tracked(show, |look, _| look.clone());
+        // Warm the kept look, and check each edit lets go of it.
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()));
+
+        // Record: a new cue after the active one, holding what is set.
+        e.programmer.insert(I1, 0.1);
+        let recorded = e.record(&mut show, None).unwrap();
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after record");
+        assert_eq!(e.active(), Some(recorded));
+        assert_eq!(on_stage(&e, &show)[&I1], 0.1);
+
+        // Update the active cue's values.
+        e.programmer.insert(I2, 0.9);
+        e.update(&mut show, None).unwrap();
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after update");
+        assert_eq!(on_stage(&e, &show)[&I2], 0.9);
+
+        // Update a cue that is not the active one, which one earlier in the
+        // list tracks into only when it is active.
+        e.programmer.insert(I1, 0.7);
+        e.update(&mut show, Some(CueNumber::whole(1))).unwrap();
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after updating another cue");
+        e.go_to(&show, CueNumber::whole(1), 0.0);
+        assert_eq!(on_stage(&e, &show)[&I1], 0.7, "cue 1 holds the update");
+        e.go_to(&show, CueNumber::whole(3), 0.0);
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()));
+
+        // Values changed by writing into a cue.
+        let mut values = Look::new();
+        values.insert(I2, 0.05);
+        write(&mut show, 3, &values);
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after write");
+
+        // Delete a cue the active one tracks from.
+        e.delete(&mut show, CueNumber::whole(2), 0.0);
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after delete");
+
+        // Renumber.
+        let moved = e.renumber_all(&mut show);
+        assert!(!moved.is_empty());
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after renumbering all");
+        let first = show.cues[0].number;
+        e.renumber(&mut show, first, CueNumber::whole(40)).unwrap();
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after renumbering one");
+
+        // The patch: a fixture added, one removed, a type changed to snap.
+        add(&mut show, "airsplice/dimmer", 1, 5, 2, 1);
+        assert!(on_stage(&e, &show).contains_key(&(5, Param::INTENSITY)), "a new fixture is on stage");
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after patching");
+        show.remove_fixture(2);
+        assert!(!on_stage(&e, &show).contains_key(&I2), "an unpatched fixture is off stage");
+        assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after unpatching");
+        let mut dimmer = show.types.iter().find(|t| t.key == "airsplice/dimmer").unwrap().clone();
+        dimmer.modes[0].controls[0].attribute = Attribute::Gobo;
+        show.put_type(dimmer);
+        e.go_to(&show, CueNumber::whole(40), 0.0);
+        e.go_to(&show, CueNumber::whole(3), 1.0);
+        assert_current(&e, &show, "after a type changed what snaps");
+        let snaps = |e: &Engine, show: &Show| e.with_tracked(show, |look, snaps| look.keys().copied().zip(snaps.iter().copied()).collect::<Vec<_>>());
+        assert!(snaps(&e, &show).contains(&(I1, true)), "its dimmer is a gobo now, which snaps");
+    }
+
+    #[test]
+    fn the_kept_look_is_not_stale_for_another_show() {
+        let mut show = rig();
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)])];
+        let mut other = show.clone();
+        other.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.9)])];
+        other.stamp();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        assert_eq!(e.playback(&show, 1.0)[&I1], 0.5);
+        // The same engine on a different show with the same cue number.
+        assert_eq!(e.playback(&other, 1.0)[&I1], 0.9);
+        assert_eq!(e.playback(&show, 1.0)[&I1], 0.5);
+        let loaded = Show::demo();
+        assert_eq!(e.playback(&loaded, 1.0), playback_by_the_book(&e, &loaded, 1.0));
+    }
+
+    #[test]
+    fn a_show_kept_by_the_console_is_stamped_by_any_borrow_to_change_it() {
+        use crate::show::Watched;
+        let mut show: Watched = rig().into();
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)])];
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        assert_eq!(e.playback(&show, 1.0)[&I1], 0.5);
+        let before = show.revision();
+        assert_eq!(show.revision(), before, "reading does not stamp");
+        // Edited in place, as the interface does, without the engine.
+        show.cues[0].moves.get_mut(&1).unwrap().insert(Param::INTENSITY, 0.2);
+        assert_ne!(show.revision(), before);
+        assert_eq!(e.playback(&show, 1.0)[&I1], 0.2);
+        show.patch.clear();
+        assert!(e.playback(&show, 1.0).is_empty());
+        // A clone edited and put in place, as patching Hue lights does.
+        let mut copy = show.clone();
+        copy.cues.clear();
+        show = copy.into();
+        assert_eq!(e.playback(&show, 1.0), tracked(&show, e.active()));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "stale")]
+    fn a_stale_look_stops_debug_builds() {
+        let mut show = rig();
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)])];
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.playback(&show, 1.0);
+        // Changed behind the engine's back, without a stamp.
+        show.cues[0].moves.get_mut(&1).unwrap().insert(Param::INTENSITY, 0.2);
+        e.playback(&show, 1.0);
+    }
+
+    /// Cues of random moves over `rig`, some of them to a value another cue
+    /// set or to a parameter the fixture does not have.
+    fn busy_rig(cues: u32) -> Show {
+        let mut show = rig();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let keys: Vec<Key> = show.home().into_keys().chain([(1, Param::RED)]).collect();
+        for n in 1..=cues {
+            let moves: Vec<_> = (0..1 + next(8)).map(|_| (keys[next(keys.len() as u64) as usize], next(5) as f32 / 4.0)).collect();
+            let moves: Vec<(u32, Param, f32)> = moves.into_iter().map(|((c, p), v)| (c, p, v)).collect();
+            show.cues.push(cue(n, 0.0, &moves));
+        }
+        show
+    }
+
+    /// What is kept for the active cue is what the book gives, for the look
+    /// and for where each value comes from.
+    fn assert_kept(e: &Engine, show: &Show, why: &str) {
+        let active = e.active();
+        assert_eq!(e.with_tracked(show, |look, _| look.clone()), tracked(show, active), "look, {why}");
+        let Some(n) = active else { return };
+        for key in show.home().into_keys().chain([(1, Param::RED)]) {
+            assert_eq!(e.cue_source(show, key, n), cue_source(show, key, n), "{key:?} in cue {n}, {why}");
+        }
+    }
+
+    #[test]
+    fn what_is_kept_for_a_cue_is_played_on_correctly_and_never_stale() {
+        let mut show = busy_rig(40);
+        let mut e = Engine::new();
+        assert_kept(&e, &show, "nothing active");
+        for n in 1..=40 {
+            e.go_to(&show, CueNumber::whole(n), 0.0);
+            assert_kept(&e, &show, &format!("one cue on, to {n}"));
+        }
+        for n in [3, 30, 31, 12, 12, 40, 1, 25] {
+            e.go_to(&show, CueNumber::whole(n), 0.0);
+            assert_kept(&e, &show, &format!("jumped to {n}"));
+        }
+        e.back(&show, 0.0);
+        assert_kept(&e, &show, "back");
+        e.release(&show, 0.0);
+        assert_kept(&e, &show, "released");
+        e.go(&show, 1.0);
+        assert_kept(&e, &show, "go from nothing");
+        // Asked about another cue, as the blind editor does, and back.
+        for n in [7, 20, 5, 20] {
+            for key in show.home().into_keys() {
+                assert_eq!(e.cue_source(&show, key, CueNumber::whole(n)), cue_source(&show, key, CueNumber::whole(n)), "{key:?} in cue {n}");
+            }
+            assert_eq!(e.tracked_at(&show, CueNumber::whole(n)), tracked(&show, Some(CueNumber::whole(n))));
+        }
+        // A cue that is not in the list.
+        let gone = CueNumber::whole(99);
+        assert_eq!(e.tracked_at(&show, gone), tracked(&show, Some(gone)));
+        for key in show.home().into_keys() {
+            assert_eq!(e.cue_source(&show, key, gone), cue_source(&show, key, gone));
+        }
+        // Edits let go of all of it.
+        e.go_to(&show, CueNumber::whole(20), 0.0);
+        assert_kept(&e, &show, "before the edits");
+        e.programmer.insert(I1, 0.123);
+        e.update(&mut show, Some(CueNumber::whole(10))).unwrap();
+        assert_kept(&e, &show, "after an update");
+        e.delete(&mut show, CueNumber::whole(15), 0.0);
+        e.go_to(&show, CueNumber::whole(30), 0.0);
+        assert_kept(&e, &show, "after a delete");
+        let mut values = Look::new();
+        values.insert(I2, 0.77);
+        write(&mut show, 3, &values);
+        assert_kept(&e, &show, "after a write");
+        assert_eq!(e.tracked_at(&show, CueNumber::whole(7)), tracked(&show, Some(CueNumber::whole(7))), "blind, after the edits");
+    }
+
+    #[test]
+    fn the_sources_are_found_without_walking_the_cue_list() {
+        // Not a timing: that nothing is worked out again for a value asked
+        // about once the cue is known, which `Sources` being kept shows.
+        let show = busy_rig(40);
+        let mut e = Engine::new();
+        e.go_to(&show, CueNumber::whole(40), 0.0);
+        let key = (11, Param::RED);
+        e.cue_source(&show, key, CueNumber::whole(40));
+        let kept = e.sources.borrow().as_ref().map(|s| (s.number, s.revision));
+        for _ in 0..3 {
+            e.cue_source(&show, key, CueNumber::whole(40));
+        }
+        assert_eq!(e.sources.borrow().as_ref().map(|s| (s.number, s.revision)), kept);
+        assert_eq!(kept, Some((Some(CueNumber::whole(40)), show.revision())));
     }
 }

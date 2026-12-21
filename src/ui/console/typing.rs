@@ -176,7 +176,7 @@ impl Console {
                 let (Some(from), Some(to)) = (cue_number, CueNumber::parse(text)) else {
                     return Err(format!("not a cue number: {text}"));
                 };
-                self.engine.renumber(&mut self.show, from, to).map_err(|e| e.to_string())?;
+                self.playing(|c| c.engine.renumber(&mut c.show, from, to)).map_err(|e| e.to_string())?;
                 self.cue_selected = Some(to);
             }
             Field::CueLabel | Field::CueFade | Field::CueFollow | Field::CueOsc | Field::CueMsc => {

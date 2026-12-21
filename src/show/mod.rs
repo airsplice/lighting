@@ -234,9 +234,81 @@ pub struct Show {
     /// Keys this version does not know, kept as they were.
     #[serde(flatten)]
     pub other: Mapping,
+    /// Which state of the show this is, for whatever is worked out from it
+    /// (see `Show::stamp`).
+    #[serde(skip)]
+    revision: Revision,
+}
+
+/// A number no other state of any show has, made again whenever the show is
+/// edited, so that what was worked out from it can tell it has gone stale.
+/// A new or loaded show gets one of its own; a clone keeps its original's
+/// until it is edited. Shows are equal whatever their revisions.
+#[derive(Clone, Copy, Debug)]
+struct Revision(u64);
+
+static REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl Revision {
+    fn fresh() -> Self {
+        Revision(REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl Default for Revision {
+    fn default() -> Self {
+        Revision::fresh()
+    }
+}
+
+impl PartialEq for Revision {
+    fn eq(&self, _: &Revision) -> bool {
+        true
+    }
+}
+
+/// A show kept by the console: every way to change it (a `&mut` to it)
+/// stamps it, so nothing worked out from it can be taken for current after
+/// an edit, whichever part of the console made it.
+#[derive(Debug, Default)]
+pub struct Watched(Show);
+
+impl From<Show> for Watched {
+    fn from(mut show: Show) -> Self {
+        show.stamp();
+        Watched(show)
+    }
+}
+
+impl std::ops::Deref for Watched {
+    type Target = Show;
+
+    fn deref(&self) -> &Show {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Watched {
+    fn deref_mut(&mut self) -> &mut Show {
+        self.0.stamp();
+        &mut self.0
+    }
 }
 
 impl Show {
+    /// Mark the show as changed, to whatever was worked out from it before.
+    /// Everything here and in the engine that edits a show does this; code
+    /// that changes the public fields of a plain `Show` itself must too (a
+    /// show held in `Watched` is stamped by being borrowed to change).
+    pub fn stamp(&mut self) {
+        self.revision = Revision::fresh();
+    }
+
+    /// Which state of the show this is: the same only while it is unchanged.
+    pub fn revision(&self) -> u64 {
+        self.revision.0
+    }
+
     pub fn fixture(&self, channel: u32) -> Option<&Fixture> {
         self.patch.iter().find(|f| f.channel == channel)
     }
@@ -298,7 +370,11 @@ impl Show {
 
     /// `channel`'s parameters that do `attribute`.
     pub fn with_attribute(&self, channel: u32, attribute: Attribute) -> Vec<Param> {
-        self.fixture(channel).map(|f| self.params(f).into_iter().filter(|i| i.attribute == attribute).map(|i| i.param).collect()).unwrap_or_default()
+        let Some(mode) = self.fixture(channel).and_then(|f| self.mode_of(f)) else { return Vec::new() };
+        // As `params` lists them (a fixture dimmed by its colors has its own
+        // intensity first), without building each one's `Info`.
+        let own = (attribute == Attribute::Intensity && virtual_intensity(mode)).then_some(Param::INTENSITY);
+        own.into_iter().chain(mode.controls.iter().filter(|c| c.attribute == attribute).map(|c| Param::named(&c.name))).collect()
     }
 
     /// Every channel and parameter, with its value when nothing is set.
@@ -335,6 +411,7 @@ impl Show {
 
     /// Add or replace a type, by key.
     pub fn put_type(&mut self, t: FixtureType) {
+        self.stamp();
         match self.types.iter_mut().find(|o| o.key == t.key) {
             Some(o) => *o = t,
             None => self.types.push(t),
@@ -381,6 +458,7 @@ impl Show {
         if self.types.iter().any(|o| o.key == t.key && o != t) && self.patch.iter().any(|f| f.type_key == t.key) {
             bail!("the patch has a different {} already", t.title());
         }
+        self.stamp();
         self.put_type(t.clone());
         let base = library::default_name(t);
         let numbered = self.patch.iter().filter(|f| self.type_of(f).map(library::default_name).as_deref() == Some(base.as_str())).count() as u32;
@@ -398,6 +476,7 @@ impl Show {
     /// Unpatch a channel, and forget what the cues hold for it. A type no
     /// fixture uses any more goes too.
     pub fn remove_fixture(&mut self, channel: u32) {
+        self.stamp();
         self.patch.retain(|f| f.channel != channel);
         for cue in &mut self.cues {
             cue.moves.remove(&channel);
@@ -406,6 +485,7 @@ impl Show {
     }
 
     pub fn drop_unused_types(&mut self) {
+        self.stamp();
         let used: Vec<String> = self.patch.iter().map(|f| f.type_key.clone()).collect();
         self.types.retain(|t| used.contains(&t.key));
     }
@@ -470,5 +550,20 @@ pub(crate) mod tests {
         assert_eq!(params(2), ["Pan", "Tilt", "Intensity", "Red", "Green", "Blue"]);
         assert_eq!(show.with_attribute(2, Attribute::Pan), vec![Param::PAN]);
         assert_eq!(show.home()[&(2, Param::PAN)], 0.5);
+    }
+
+    #[test]
+    fn the_params_with_an_attribute_are_those_params_lists() {
+        let mut show = Show::default();
+        for (i, key) in ["airsplice/dimmer", "airsplice/rgb", "airsplice/rgb-dimmer", "airsplice/rgbw", "airsplice/moving-head", "airsplice/player"].into_iter().enumerate() {
+            add(&mut show, key, 1, i as u32 + 1, 1, 1 + i as u16 * 10);
+        }
+        for f in &show.patch {
+            for a in Attribute::ALL {
+                let book: Vec<Param> = show.params(f).into_iter().filter(|i| i.attribute == a).map(|i| i.param).collect();
+                assert_eq!(show.with_attribute(f.channel, a), book, "{a:?} on {}", f.name);
+            }
+        }
+        assert!(show.with_attribute(99, Attribute::Intensity).is_empty(), "no such channel");
     }
 }

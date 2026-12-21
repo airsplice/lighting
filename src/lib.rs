@@ -4,6 +4,7 @@
 
 pub mod engine;
 pub mod output;
+pub mod playback;
 pub mod remote;
 pub mod show;
 pub mod ui;

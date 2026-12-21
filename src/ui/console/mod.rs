@@ -4,7 +4,10 @@
 //! `ui::view`.
 //!
 //! `Console` is the root: it owns the show, the playback engine and the
-//! output, and the models below, and coordinates between them. The models
+//! output, and the models below, and coordinates between them. What goes
+//! out is not worked out here, though: the DMX thread plays from a copy of
+//! the engine and the show (see `crate::playback`), which `push_frame`
+//! keeps up to date, so the levels never wait for the window. The models
 //! hold their own state and logic and need no window, so their tests are
 //! plain unit tests:
 //!
@@ -57,9 +60,10 @@ pub use stage::Remembered;
 use super::color;
 use super::widgets::BoundsCell;
 use crate::engine::{self, Engine, Key, Look};
-use crate::output::{Frame, Output};
+use crate::output::Output;
+use crate::playback::Playback;
 use crate::show::library::Library;
-use crate::show::{self, CueNumber, MscFormat, Param, Protocol, Show};
+use crate::show::{self, CueNumber, MscFormat, Param, Protocol, Show, Watched};
 use airsplice_fixture::Destination;
 
 actions!(
@@ -124,9 +128,18 @@ pub enum View {
 }
 
 pub struct Console {
-    pub(super) show: Show,
+    pub(super) show: Watched,
     pub(super) engine: Engine,
     pub(super) output: Output,
+    /// The output side's copy of the engine and the show, played by the
+    /// DMX thread.
+    pub(super) playback: Playback,
+    /// How deep in `playing` the console is: while it is, playback starts
+    /// nothing by itself.
+    holding: u32,
+    /// Playback moved by itself (a follow, the remote) and the window has
+    /// not been drawn since.
+    news: bool,
     /// The file the show came from, unsaved changes, the working show.
     pub(super) doc: Document,
     epoch: Instant,
@@ -207,9 +220,12 @@ impl Console {
             }
         });
         let mut console = Console {
-            show: Show::default(),
+            show: Watched::default(),
             engine: Engine::new(),
             output,
+            playback: Playback::new(),
+            holding: 0,
+            news: false,
             doc,
             epoch: Instant::now(),
             #[cfg(test)]
@@ -247,10 +263,15 @@ impl Console {
         console.output.set_hue_bridges(&console.bridges.paired);
         console.load_show(show);
         if let Some(stage) = stage {
-            console.engine = Engine::restore(&console.show, stage);
-            console.push_frame();
+            console.playing(|c| c.engine = Engine::restore(&c.show, stage));
         }
         console.doc.dirty = dirty;
+        console.playback.listen(console.remote.commands());
+        // From here the DMX thread keeps playback's time, on this clock.
+        if !console.output.is_silent() {
+            let (playback, epoch) = (console.playback.clone(), console.epoch);
+            console.output.drive(move |wire| playback.step(|| epoch.elapsed().as_secs_f64(), wire));
+        }
         console
     }
 
@@ -264,8 +285,10 @@ impl Console {
 
     /// Put a show in place, with nothing active and nothing set.
     fn load_show(&mut self, show: Show) {
-        self.show = show;
-        self.engine = Engine::new();
+        self.playing(|c| {
+            c.show = show.into();
+            c.engine = Engine::new();
+        });
         self.selected.clear();
         self.cue_selected = None;
         self.blind = false;
@@ -273,7 +296,6 @@ impl Console {
         self.editor = None;
         self.menu = None;
         self.reset_add_form();
-        self.push_frame();
     }
 
     fn reset_add_form(&mut self) {
@@ -294,26 +316,54 @@ impl Console {
         cx.notify();
     }
 
-    /// Hand the DMX thread the levels on stage now.
-    pub(super) fn push_frame(&self) {
-        let now = self.now();
-        let out = self.engine.render(&self.show, now);
-        let o = &self.show.output;
-        self.output.set_frame(Frame { universes: out.universes, protocol: Some(o.protocol), host: o.dmx_host.clone(), usb_port: o.usb_port.clone(), usb_universe: o.usb_universe });
-        self.output.send_fixtures(&out.osc, &out.midi);
-        self.output.send_hue(&out.hue);
+    /// Hand the DMX thread's playback the stage as it is now. It works out
+    /// the levels from it, at every interval, by itself.
+    pub(super) fn push_frame(&mut self) {
+        self.exchange();
+        // No DMX thread (a test's console): the levels are worked out here.
+        if self.output.is_silent() && self.holding == 0 {
+            self.playback.render(self.now(), &self.output);
+        }
     }
 
+    /// Take in what playback did by itself since the last time (a follow,
+    /// what the remote asked for), then give it the engine and the show as
+    /// they are here.
+    fn exchange(&mut self) {
+        let news = self.playback.publish(&mut self.engine, &self.show, self.holding > 0);
+        self.news |= news.is_any();
+        for notice in news.notices {
+            self.notice = notice;
+        }
+    }
+
+    /// Do something that moves playback from here (GO, BACK, Record, the
+    /// master: anything but setting values by hand). It is done to the
+    /// stage as playback has it now, and playback starts nothing by itself
+    /// meanwhile, so a follow that falls due at the same instant goes
+    /// either before `f` or after it, never across it.
+    pub(super) fn playing<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.holding += 1;
+        self.exchange();
+        let done = f(self);
+        self.holding -= 1;
+        self.push_frame();
+        done
+    }
+
+    /// What the window does every `DMX_INTERVAL`. Nothing on the way out
+    /// waits for it: fades, follows and the remote are the DMX thread's.
     fn tick(&mut self, cx: &mut Context<Self>) {
         let now = self.now();
-        if let Some(fired) = self.engine.tick(&self.show, now) {
-            self.fire(fired);
+        // No DMX thread (a test's console): its work is done here.
+        if self.output.is_silent() {
+            self.playback.step(|| now, &self.output);
         }
-        self.tick_remote(cx);
+        self.engine.settle(now);
+        self.exchange();
         let busy = self.engine.is_busy(now) || self.pointer.drag.is_some();
-        self.push_frame();
         self.keep_stage(false);
-        if self.tick_hue() || busy || self.was_busy {
+        if self.tick_hue() || std::mem::take(&mut self.news) || busy || self.was_busy {
             cx.notify();
         }
         self.was_busy = busy;
@@ -321,27 +371,9 @@ impl Console {
 
     /// Send what cue `number` triggers.
     fn fire(&mut self, number: CueNumber) {
-        let Some(cue) = self.show.cues.iter().find(|c| c.number == number) else { return };
-        let (osc, msc) = (cue.osc.clone(), cue.msc.clone());
-        let mut sent = Vec::new();
-        let mut failed = None;
-        if !osc.trim().is_empty() {
-            match self.output.send_osc(&self.show.output, &osc) {
-                Ok(s) => sent.push(format!("OSC {s}")),
-                Err(e) => failed = Some(e),
-            }
+        if self.show.cues.iter().any(|c| c.number == number) {
+            self.notice = crate::playback::fire(&self.show, &self.output, number);
         }
-        if !msc.trim().is_empty() {
-            match self.output.send_msc(&self.show.output, &msc) {
-                Ok(s) => sent.push(format!("MSC {s}")),
-                Err(e) => failed = Some(e),
-            }
-        }
-        self.notice = match failed {
-            Some(e) => Some((format!("Cue {number}: {e}"), true)),
-            None if !sent.is_empty() => Some((format!("Cue {number} sent {}", sent.join(", ")), false)),
-            None => None,
-        };
     }
 
     pub(super) fn set_notice(&mut self, text: impl Into<String>, error: bool) {
@@ -372,7 +404,7 @@ impl Console {
     /// Where each selected parameter's value comes from, for coloring.
     pub(super) fn source(&self, key: Key) -> crate::engine::Source {
         match self.blind_cue() {
-            Some(n) => engine::cue_source(&self.show, key, n),
+            Some(n) => self.engine.cue_source(&self.show, key, n),
             None => self.engine.source(&self.show, key),
         }
     }

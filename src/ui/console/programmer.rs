@@ -180,10 +180,14 @@ impl Console {
 
     /// The color channel `c` makes, as red, green and blue.
     pub(in crate::ui) fn shown_rgb_of(&self, c: u32) -> Option<[f32; 3]> {
+        self.shown_rgb_in(c, &self.look())
+    }
+
+    /// The color channel `c` makes in `look`, as red, green and blue.
+    pub(in crate::ui) fn shown_rgb_in(&self, c: u32, look: &Look) -> Option<[f32; 3]> {
         if !self.has_color(c) {
             return None;
         }
-        let look = self.look();
         let get = |a: Attribute, home: f32| self.show.with_attribute(c, a).first().map_or(home, |p| look.get(&(c, *p)).copied().unwrap_or(home));
         if self.show.with_attribute(c, Attribute::Red).is_empty() && self.show.with_attribute(c, Attribute::Blue).is_empty() {
             return Some([1.0 - get(Attribute::Cyan, 0.0), 1.0 - get(Attribute::Magenta, 0.0), 1.0 - get(Attribute::Yellow, 0.0)]);

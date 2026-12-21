@@ -108,7 +108,7 @@ impl Console {
             };
             let has_color = self.has_color(channel);
             let swatch = has_color.then(|| {
-                match self.shown_rgb_of(channel) {
+                match self.shown_rgb_in(channel, look) {
                     Some([r, g, b]) => color_of([r, g, b, 0.0]),
                     None => color_of([1.0, 1.0, 1.0, 0.0]),
                 }

@@ -9,22 +9,23 @@ impl Console {
 
     /// GO, from the key, the button or a remote.
     pub(in crate::ui) fn go_next(&mut self, cx: &mut Context<Self>) {
-        let now = self.now();
-        match self.engine.go(&self.show, now) {
-            Some(n) => self.fire(n),
-            None if self.show.cues.is_empty() => self.set_notice("No cues yet: set some levels and press Record", false),
-            None => self.set_notice("End of the cue list", false),
-        }
-        self.push_frame();
+        self.playing(|c| {
+            let now = c.now();
+            match c.engine.go(&c.show, now) {
+                Some(n) => c.fire(n),
+                None => c.set_notice(crate::playback::no_next(&c.show), false),
+            }
+        });
         cx.notify();
     }
 
     pub(in crate::ui) fn go_to(&mut self, number: CueNumber, cx: &mut Context<Self>) {
-        let now = self.now();
-        if let Some(n) = self.engine.go_to(&self.show, number, now) {
-            self.fire(n);
-        }
-        self.push_frame();
+        self.playing(|c| {
+            let now = c.now();
+            if let Some(n) = c.engine.go_to(&c.show, number, now) {
+                c.fire(n);
+            }
+        });
         cx.notify();
     }
 
@@ -33,9 +34,10 @@ impl Console {
     }
 
     pub(in crate::ui) fn go_back(&mut self, cx: &mut Context<Self>) {
-        let now = self.now();
-        self.engine.back(&self.show, now);
-        self.push_frame();
+        self.playing(|c| {
+            let now = c.now();
+            c.engine.back(&c.show, now);
+        });
         cx.notify();
     }
 
@@ -44,9 +46,10 @@ impl Console {
     }
 
     pub(in crate::ui) fn release_cues(&mut self, cx: &mut Context<Self>) {
-        let now = self.now();
-        self.engine.release(&self.show, now);
-        self.push_frame();
+        self.playing(|c| {
+            let now = c.now();
+            c.engine.release(&c.show, now);
+        });
         cx.notify();
     }
 
@@ -58,7 +61,7 @@ impl Console {
             return;
         }
         let after = self.cue_selected.filter(|n| self.show.cues.iter().any(|c| c.number == *n));
-        match self.engine.record(&mut self.show, after) {
+        match self.playing(|c| c.engine.record(&mut c.show, after)) {
             Ok(n) => {
                 self.cue_selected = Some(n);
                 self.set_notice(self.stored_notice("Recorded", n), false);
@@ -82,7 +85,7 @@ impl Console {
             return;
         }
         let target = self.update_target();
-        match self.engine.update(&mut self.show, target) {
+        match self.playing(|c| c.engine.update(&mut c.show, target)) {
             Ok(n) => self.set_notice(self.stored_notice("Updated", n), false),
             Err(e) => self.set_notice(e.to_string(), true),
         }
@@ -105,14 +108,12 @@ impl Console {
     }
 
     pub(in crate::ui) fn set_blackout(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.engine.blackout = on;
-        self.push_frame();
+        self.playing(|c| c.engine.blackout = on);
         cx.notify();
     }
 
     pub(in crate::ui) fn set_master(&mut self, level: f32, cx: &mut Context<Self>) {
-        self.engine.grand_master = level.clamp(0.0, 1.0);
-        self.push_frame();
+        self.playing(|c| c.engine.grand_master = level.clamp(0.0, 1.0));
         cx.notify();
     }
 }
