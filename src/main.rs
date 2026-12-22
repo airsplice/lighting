@@ -33,6 +33,7 @@ fn dock_icon() {
 }
 
 fn main() {
+    airsplice_lighting::memory::return_large_blocks();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     // The show being worked on is kept here between launches.
     let store = dirs::config_dir().map(|d| d.join("airsplice-lighting").join("working.json"));
