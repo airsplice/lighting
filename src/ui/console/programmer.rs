@@ -127,7 +127,7 @@ impl Console {
         };
         let Some(at) = self.show.cues.iter().position(|c| c.number == n) else { return };
         engine::write(&mut self.show, at, &values);
-        self.doc.dirty = true;
+        self.doc.edited();
         self.doc.keep(&self.show);
     }
 

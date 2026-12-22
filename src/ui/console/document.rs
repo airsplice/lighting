@@ -35,6 +35,12 @@ pub struct Document {
     pub dirty: bool,
     /// A save or open dialog is showing: another is not opened over it.
     pub dialog_open: bool,
+    /// How many times the show was changed (and so marked unsaved): a save
+    /// that finishes after another change leaves the show unsaved.
+    pub edits: u64,
+    /// How many times another show was put in place of this one: a save
+    /// that finishes after that is not this document's.
+    pub replaced: u64,
 }
 
 impl Document {
@@ -46,7 +52,7 @@ impl Document {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| log::warn!("ignoring the unreadable working show: {e}")).ok())
             .unwrap_or_default();
-        (Document { store, file: working.file, dirty: working.dirty, dialog_open: false }, working.show)
+        (Document { store, file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, replaced: 0 }, working.show)
     }
 
     /// Keep `show` as the working show, atomically.
@@ -65,6 +71,19 @@ impl Document {
         if let Err(e) = saved {
             log::warn!("could not keep the working show at {}: {e}", store.display());
         }
+    }
+
+    /// The show was changed: it is unsaved.
+    pub fn edited(&mut self) {
+        self.dirty = true;
+        self.edits += 1;
+    }
+
+    /// Another show (or none) takes the place of this one, from `file`.
+    pub fn replace_with(&mut self, file: Option<PathBuf>) {
+        self.file = file;
+        self.dirty = false;
+        self.replaced += 1;
     }
 
     /// The name the title bar shows.
@@ -113,6 +132,6 @@ mod tests {
         assert_eq!(Document::file_for(Path::new("/s/Lear")), PathBuf::from("/s/Lear.airsplice"));
         assert_eq!(Document::file_for(Path::new("/s/Lear.v2")), PathBuf::from("/s/Lear.v2.airsplice"));
         assert_eq!(Document::file_for(Path::new("/s/Lear.AIRSPLICE")), PathBuf::from("/s/Lear.AIRSPLICE"));
-        assert_eq!(Document { store: None, file: None, dirty: false, dialog_open: false }.name(), "Untitled show");
+        assert_eq!(Document { store: None, file: None, dirty: false, dialog_open: false, edits: 0, replaced: 0 }.name(), "Untitled show");
     }
 }

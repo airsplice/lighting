@@ -272,6 +272,13 @@ writes an `.airsplice` file with the show under `lighting`. A dot after
 the show's name means changes not yet saved. New and Open ask before
 replacing a show with unsaved changes.
 
+Saving is done in the background, so the window and the lights never wait
+for it. Two tools saving the same file take turns; if another one still
+holds the file after 5 seconds, the save fails with a message in the
+status bar (another Airsplice tool is saving this show) and the show stays
+marked unsaved. A change made while a save is under way stays marked
+unsaved.
+
 **One file for the whole show.** Every Airsplice tool reads and writes
 `.airsplice` files: the player's playlist under `player`, the graphics
 project under `graphics`, this show under `lighting` and the monitors

@@ -108,7 +108,7 @@ between them:
 
 | Model | Holds |
 |---|---|
-| `document` | the show's file, unsaved changes, and the working show kept between launches |
+| `document` | the show's file, unsaved changes (and how many changes and replacements there have been, so a save that finishes late does not clear a newer change), and the working show kept between launches |
 | `field` | the fields that can be typed in, and the text of the one being typed in |
 | `pointer` | the drag under way, where draggable controls were drawn, and pad geometry |
 | `stage` | what was on stage, kept in `stage.json` beside the working show a second at most after it changes and on quitting, and whether it is brought back at launch |

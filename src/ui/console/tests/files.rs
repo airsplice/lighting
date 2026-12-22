@@ -1,5 +1,7 @@
 //! The working show, saving, and opening.
 
+use std::time::Duration;
+
 use super::*;
 
 #[gpui::test]
@@ -37,6 +39,7 @@ fn a_show_saved_to_a_file_names_the_window(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, None);
     with_demo(&view, cx);
     view.update(cx, |c, cx| c.save_to(&dir.join("Hamlet"), cx));
+    cx.run_until_parked();
     let saved = dir.join("Hamlet.airsplice");
     assert_eq!(view.read_with(cx, |c, _| (c.doc.file.clone(), c.doc.name())), (Some(saved.clone()), "Hamlet".into()));
     assert_eq!(Show::load(&saved).unwrap(), Show::demo());
@@ -93,5 +96,96 @@ fn save_opens_one_dialog_however_often_it_is_asked(cx: &mut gpui::TestAppContext
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| None);
     cx.run_until_parked();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Hold the lock another tool takes while it saves `path`.
+fn another_tool_saving(path: &Path) -> airsplice_file::Lock {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    airsplice_file::Lock::take_within(path, Duration::from_secs(1)).unwrap()
+}
+
+#[gpui::test]
+fn a_save_waiting_on_another_tool_fails_in_time_and_the_window_stays_alive(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("airsplice-lighting-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("Busy.airsplice");
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    let held = another_tool_saving(&path);
+    view.update(cx, |c, cx| c.save_to(&path, cx));
+    cx.run_until_parked();
+    // Waiting: the window answers, nothing is reported or marked saved.
+    view.update(cx, |c, cx| {
+        c.select_cue(CueNumber::whole(2), cx);
+    });
+    assert_eq!(view.read_with(cx, |c, _| c.cue_selected), Some(CueNumber::whole(2)), "the window still answers");
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |c, _| (c.doc.dirty, c.notice.clone())), (true, None), "still waiting after 3 s");
+    // Past the limit: the normal error notice, and still unsaved.
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    let (dirty, file, notice) = view.read_with(cx, |c, _| (c.doc.dirty, c.doc.file.clone(), c.notice.clone()));
+    assert!(dirty && file.is_none());
+    let (text, is_error) = notice.expect("a notice");
+    assert!(is_error && text.starts_with("Not saved: Busy.airsplice: another Airsplice tool is saving this show"), "{text}");
+    assert!(!path.exists());
+    // Once the other tool is done, saving works.
+    drop(held);
+    view.update(cx, |c, cx| c.save_to(&path, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |c, _| (c.doc.dirty, c.doc.file.clone())), (false, Some(path.clone())));
+    assert_eq!(Show::load(&path).unwrap(), Show::demo());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui::test]
+fn a_change_made_while_a_save_is_waiting_stays_unsaved(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("airsplice-lighting-edit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("Edit.airsplice");
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    let held = another_tool_saving(&path);
+    view.update(cx, |c, cx| c.save_to(&path, cx));
+    cx.run_until_parked();
+    view.update(cx, |c, cx| {
+        c.select_cue(CueNumber::whole(1), cx);
+        c.start_editing(Field::CueLabel, cx);
+    });
+    cx.simulate_keystrokes("backspace x enter");
+    drop(held);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |c, _| (c.doc.file.clone(), c.doc.dirty)), (Some(path.clone()), true), "saved as it was, so the change is still unsaved");
+    assert_eq!(Show::load(&path).unwrap(), Show::demo(), "the file has the show as it was when Save was asked for");
+    // Saving again writes the change.
+    view.update(cx, |c, cx| c.save_to(&path, cx));
+    cx.run_until_parked();
+    assert_eq!(Show::load(&path).unwrap().cues[0].label, "Warm opex");
+    assert!(!view.read_with(cx, |c, _| c.doc.dirty));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui::test]
+fn saves_asked_in_quick_succession_all_happen_in_order(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("airsplice-lighting-queue-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (first, second) = (dir.join("One.airsplice"), dir.join("Two.airsplice"));
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    let held = another_tool_saving(&first);
+    view.update(cx, |c, cx| {
+        c.save_to(&first, cx);
+        c.save_to(&second, cx);
+    });
+    cx.run_until_parked();
+    assert!(!second.exists(), "the second waits for the first");
+    drop(held);
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!((Show::load(&first).unwrap(), Show::load(&second).unwrap()), (Show::demo(), Show::demo()));
+    assert_eq!(view.read_with(cx, |c, _| (c.doc.file.clone(), c.doc.dirty)), (Some(second), false), "the last one asked for is the file");
     std::fs::remove_dir_all(&dir).unwrap();
 }

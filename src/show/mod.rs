@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_norway::Mapping;
 
 pub use cue_number::CueNumber;
-pub use file::{EXTENSION, SECTION, SECTION_VERSION};
+pub use file::{EXTENSION, LOCK_TIMEOUT, SECTION, SECTION_VERSION};
 pub use param::{Info, Param, Range, is_emitter};
 
 /// A patched fixture.

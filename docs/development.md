@@ -96,6 +96,10 @@ What they have taught us:
   `Console && !editing` key context, so typing in a field never fires them.
 - Save and open dialogs are answered with `simulate_new_path_selection`,
   and prompts with `simulate_prompt_answer`.
+- Saving a show file runs on the background executor, which a test drives
+  with `run_until_parked`. A test that holds the file's lock with
+  `airsplice_file::Lock::take_within` makes a save wait; its 5 second limit
+  passes with `cx.executor().advance_clock`.
 
 ## File format
 

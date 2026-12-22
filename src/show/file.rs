@@ -123,27 +123,62 @@ impl Show {
     /// Write the show into the `.airsplice` file at `path`, atomically.
     /// Over an existing file, every other section (such as the player's
     /// playlist) stays as it was; a file that cannot be read is left alone
-    /// rather than lose what is in it.
+    /// rather than lose what is in it. Waits up to `LOCK_TIMEOUT` for
+    /// another tool saving at the same moment, sleeping the calling thread,
+    /// so not for a thread that draws or plays: the console saves with
+    /// `save_with`, on a background task.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let name = file_label(path);
+        Self::make_folder(path)?;
+        let lock = airsplice_file::Lock::take_within(path, LOCK_TIMEOUT).with_context(|| name.clone())?;
+        self.write_locked(path, &name, lock)
+    }
+
+    /// `save`, for an async task: waits for the lock by awaiting
+    /// `sleep(d)` between attempts, which is the executor's timer, so the
+    /// thread it runs on is not parked while another tool saves.
+    pub async fn save_with<S, F>(&self, path: &Path, sleep: S) -> Result<()>
+    where
+        S: FnMut(std::time::Duration) -> F,
+        F: std::future::Future<Output = ()>,
+    {
+        let name = file_label(path);
+        Self::make_folder(path)?;
+        let lock = airsplice_file::Lock::take_within_async(path, LOCK_TIMEOUT, sleep).await.with_context(|| name.clone())?;
+        self.write_locked(path, &name, lock)
+    }
+
+    fn make_folder(path: &Path) -> Result<()> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        // Held from the read to the write: another tool saving at the same
-        // moment waits, and then reads what this one wrote.
-        let _lock = airsplice_file::Lock::take(path).with_context(|| name.clone())?;
+        Ok(())
+    }
+
+    /// Read, replace this section and write, holding `lock` (from before
+    /// the read): another tool saving at the same moment waits, and then
+    /// reads what this one wrote.
+    fn write_locked(&self, path: &Path, name: &str, _lock: airsplice_file::Lock) -> Result<()> {
         let mut doc = match airsplice_file::Document::read(path) {
             Ok(doc) => doc,
             Err(airsplice_file::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => airsplice_file::Document::default(),
             Err(e) => bail!("{name} is not readable as an airsplice file ({e}), so it was left alone"),
         };
-        let serde_norway::Value::Mapping(section) = to_plain(self).with_context(|| name.clone())? else {
+        let serde_norway::Value::Mapping(section) = to_plain(self).with_context(|| name.to_string())? else {
             bail!("{name}: the show is not a mapping");
         };
         doc.other.insert(SECTION.into(), airsplice_file::with_section_version(SECTION_VERSION, section).into());
-        doc.write(path).with_context(|| name.clone())?;
+        doc.write(path).with_context(|| name.to_string())?;
         Ok(())
     }
+}
+
+/// How long a save waits for another tool saving the same file before it
+/// gives up.
+pub const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

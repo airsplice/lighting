@@ -179,6 +179,8 @@ pub struct Console {
     pub(super) remembered: Remembered,
     /// Remote control over OSC.
     pub(super) remote: remote::Remote,
+    /// Saves to show files, under way and waiting.
+    pub(super) saves: files::Saves,
     /// A message for the status bar: what a cue sent, or what went wrong.
     pub(super) notice: Option<(String, bool)>,
     /// The Live view's grid of tiles: where it is scrolled and how wide it was.
@@ -204,9 +206,15 @@ impl Console {
         let remote = remote::Remote::open(store.as_deref());
         let (doc, show) = Document::open(store);
         // What changed in the last moment is kept on the way out.
-        cx.on_app_quit(|this, _| {
+        cx.on_app_quit(|this, cx| {
             this.keep_stage(true);
-            async {}
+            // A save under way gets what time the app allows to finish.
+            let (busy, executor) = (this.saves.busy.clone(), cx.background_executor().clone());
+            async move {
+                while busy.load(std::sync::atomic::Ordering::Acquire) {
+                    executor.timer(std::time::Duration::from_millis(5)).await;
+                }
+            }
         })
         .detach();
         let focus = cx.focus_handle();
@@ -251,6 +259,7 @@ impl Console {
             bridges,
             remembered,
             remote,
+            saves: files::Saves::default(),
             notice: None,
             live: LiveGrid::default(),
             was_busy: false,
@@ -305,7 +314,7 @@ impl Console {
 
     /// The show changed: keep it, and redraw.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
-        self.doc.dirty = true;
+        self.doc.edited();
         self.persist(cx);
     }
 
