@@ -313,7 +313,8 @@ The format is described in [docs/file-format.md](docs/file-format.md).
 
 ## Development
 
-Building needs airsplice-player checked out beside this repository. How
+The crates shared with the other tools come from
+[airsplice-common](https://github.com/airsplice/common), which Cargo fetches. How
 to build, the checks to run before a push, and how the code is laid out
 are in [docs/development.md](docs/development.md) and
 [docs/architecture.md](docs/architecture.md).

@@ -10,8 +10,8 @@ layers below it.
 | Output | `src/output/` | `show` | sends DMX (network or USB), fixtures' OSC and MIDI, Philips Hue lights' states, and cues' OSC and MIDI Show Control |
 | Remote | `src/remote.rs` | `show` | hears OSC and turns it into playback commands; its settings, kept on this computer |
 | Playback | `src/engine.rs` | `show` | tracking, fades, GO and BACK, recording, what goes on the wire (DMX levels, OSC and MIDI values, Hue states) |
-| Show | `src/show/` | `airsplice-file`, `crates/fixture` | the show itself, its fixture library, and its file |
-| Fixture types | `crates/fixture/` | nothing in this repository | fixture types (DMX, OSC, MIDI and Hue modes and their controls), the Open Fixture Library converted and bundled, GDTF import |
+| Show | `src/show/` | `airsplice-file`, `airsplice-fixture` | the show itself, its fixture library, and its file |
+| Fixture types | airsplice-common's `crates/fixture/` | nothing in this repository | fixture types (DMX, OSC, MIDI and Hue modes and their controls), the Open Fixture Library converted and bundled, GDTF import |
 
 Rules that hold the layers apart:
 
@@ -28,11 +28,11 @@ Rules that hold the layers apart:
   remote's GO), the UI takes where it has got to at its next tick, and
   before anything of its own that moves playback (`Console::playing`).
 - Only `src/ui/` uses GPUI.
-- The `.airsplice` file format belongs to airsplice-player's
-  `crates/file`, shared by both tools; `show::file` only fills in the
+- The `.airsplice` file format belongs to airsplice-common's
+  `crates/file`, shared by every tool; `show::file` only fills in the
   `lighting` section.
 - Fixture types (modes, controls, the Open Fixture Library and GDTF import)
-  are `crates/fixture`, which knows nothing of the console. `show::library`
+  are airsplice-common's `crates/fixture`, which knows nothing of the console. `show::library`
   adds the console's own types and keeps the ones made here.
 
 ## Threads

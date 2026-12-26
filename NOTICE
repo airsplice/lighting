@@ -1,9 +1,9 @@
 airsplice-lighting
 Copyright 2026 techiemac
 
-crates/fixture/library/ofl.json.z holds the Open Fixture Library's
+airsplice-fixture (from airsplice-common), built into this program, holds the Open Fixture Library's
 fixture definitions (open-fixture-library.org), converted, used under the
-MIT License (also in crates/fixture/library/OFL-LICENSE):
+MIT License (also in that crate's library/OFL-LICENSE):
 
   Copyright (c) 2017 Florian & Felix Edelmann
 

@@ -6,9 +6,9 @@ description = "A cue-based lighting console: DMX over Art-Net and sACN, OSC, MID
 license = "Apache-2.0"
 
 [workspace]
-members = [".", "crates/fixture", "xtask"]
+members = [".", "xtask"]
 # xtask is the packaging tool, run with `cargo xtask`.
-default-members = [".", "crates/fixture"]
+default-members = ["."]
 
 [dependencies]
 # UI: GPUI, a GPU-accelerated UI framework, as in airsplice-player.
@@ -24,10 +24,10 @@ if-addrs = "0.15.0"
 # Shows are saved in .airsplice files, the documents Airsplice tools share,
 # under a `lighting` section. The crate lives in airsplice-player, checked
 # out beside this repository.
-airsplice-file = { path = "../player/crates/file" }
+airsplice-file = { path = "../common/crates/file" }
 # Fixture types (DMX, OSC, MIDI and Hue modes), the Open Fixture Library and
 # GDTF import (crates/fixture).
-airsplice-fixture = { path = "crates/fixture" }
+airsplice-fixture = { path = "../common/crates/fixture" }
 serde_norway = "0.9.42"
 # HTTPS to Philips Hue bridges, with the TLS library GPUI already brings.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -73,4 +73,4 @@ lto = "thin"
 [patch.crates-io]
 # xattr (via GPUI) no longer builds on Linux with current libc; this uses
 # airsplice-player's patched copy, as airsplice-display does.
-xattr = { path = "../player/vendor/xattr" }
+xattr = { path = "../common/vendor/xattr" }
