@@ -1,12 +1,10 @@
-//! Remote control: the OSC listener, whether it is on, and carrying out
-//! what it hears. See [`crate::remote`] for the addresses.
+//! Remote control: the OSC listener and whether it is on. What it hears is
+//! carried out by playback on the DMX thread (`crate::playback`), not here,
+//! so a remote's GO does not wait for the window. See [`crate::remote`] for
+//! the addresses.
 
 use super::*;
-use crate::remote::{Command, Listener, Settings};
-
-/// The most commands carried out at one tick, so a flood leaves the
-/// console time to draw.
-const AT_ONCE: usize = 32;
+use crate::remote::{Commands, Listener, Settings};
 
 pub struct Remote {
     /// Where the settings are kept; none in tests that keep nothing.
@@ -46,6 +44,11 @@ impl Remote {
         }
     }
 
+    /// What is heard, while listening, for playback to carry out.
+    pub fn commands(&self) -> Option<Commands> {
+        self.listener.as_ref().map(Listener::commands)
+    }
+
     /// The port listened on, while listening.
     pub fn port(&self) -> Option<u16> {
         self.listener.as_ref().map(|l| l.port)
@@ -53,27 +56,11 @@ impl Remote {
 }
 
 impl Console {
-    /// Carry out what the remote has asked for. Whether anything was.
-    pub(super) fn tick_remote(&mut self, cx: &mut Context<Self>) -> bool {
-        let commands = self.remote.listener.as_ref().map_or(Vec::new(), |l| l.take(AT_ONCE));
-        for command in &commands {
-            match *command {
-                Command::Go => self.go_next(cx),
-                Command::GoTo(n) if self.show.cues.iter().any(|c| c.number == n) => self.go_to(n, cx),
-                Command::GoTo(n) => self.set_notice(format!("OSC asked for cue {n}, which is not in the show"), true),
-                Command::Back => self.go_back(cx),
-                Command::Release => self.release_cues(cx),
-                Command::Blackout(on) => self.set_blackout(on.unwrap_or(!self.engine.blackout), cx),
-                Command::Master(level) => self.set_master(level, cx),
-            }
-        }
-        !commands.is_empty()
-    }
-
     pub(in crate::ui) fn set_remote_osc(&mut self, on: bool, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.remote.settings.osc = on;
         self.remote.restart();
+        self.playback.listen(self.remote.commands());
         self.remote.save();
         cx.notify();
     }
@@ -81,6 +68,7 @@ impl Console {
     pub(super) fn set_remote_port(&mut self, port: u16) {
         self.remote.settings.osc_port = port;
         self.remote.restart();
+        self.playback.listen(self.remote.commands());
         self.remote.save();
     }
 }

@@ -3,7 +3,9 @@
 //! taking GO and the rest of playback over OSC.
 
 pub mod engine;
+pub mod memory;
 pub mod output;
+pub mod playback;
 pub mod remote;
 pub mod show;
 pub mod ui;

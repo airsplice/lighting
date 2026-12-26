@@ -120,3 +120,19 @@ fn a_cue_is_edited_blind_without_playing_it(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("secondary-b");
     assert!(!view.read_with(cx, |c, _| c.blind));
 }
+
+#[gpui::test]
+fn a_long_cue_list_draws_only_the_rows_in_sight(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    view.update(cx, |c, cx| {
+        let mut show = Show::demo();
+        show.cues = (1..=2000).map(|n| Cue { number: CueNumber::whole(n), ..Cue::default() }).collect();
+        c.load_show(show);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("cue 1").is_some(), "the first cues are in sight");
+    assert!(cx.debug_bounds("cue 1500").is_none(), "one far down is not made");
+    click(cx, "cue 3", Modifiers::none());
+    assert_eq!(view.read_with(cx, |c, _| c.cue_selected), Some(CueNumber::whole(3)));
+}

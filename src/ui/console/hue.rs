@@ -221,7 +221,7 @@ impl Console {
                 f.name = light.name.clone();
             }
         }
-        self.show = show;
+        self.show = show.into();
         self.add.lights.clear();
         Ok(if first == last { format!("Patched channel {first}: {}", chosen[0].1.name) } else { format!("Patched channels {first} thru {last}: Hue lights") })
     }

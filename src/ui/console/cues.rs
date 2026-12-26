@@ -28,7 +28,7 @@ impl Console {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
                 let _ = this.update(cx, |this, cx| {
-                    let moved = this.engine.renumber_all(&mut this.show);
+                    let moved = this.playing(|c| c.engine.renumber_all(&mut c.show));
                     if let Some(sel) = this.cue_selected {
                         this.cue_selected = moved.iter().find(|(from, _)| *from == sel).map_or(Some(sel), |(_, to)| Some(*to));
                     }
@@ -41,8 +41,10 @@ impl Console {
     }
 
     pub(in crate::ui) fn delete_cue(&mut self, number: CueNumber, cx: &mut Context<Self>) {
-        let now = self.now();
-        self.engine.delete(&mut self.show, number, now);
+        self.playing(|c| {
+            let now = c.now();
+            c.engine.delete(&mut c.show, number, now);
+        });
         if self.cue_selected == Some(number) {
             self.cue_selected = None;
             self.blind = false;

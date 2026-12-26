@@ -25,7 +25,7 @@
 
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
@@ -222,11 +222,24 @@ impl Settings {
     }
 }
 
+/// What a listener has heard and nobody has carried out yet. Playback
+/// takes from it on its own thread, so a GO does not wait for the window.
+#[derive(Clone)]
+pub struct Commands(Arc<Mutex<Receiver<Command>>>);
+
+impl Commands {
+    /// What has been asked for since the last call, in order. At most
+    /// `most`, so a flood cannot hold playback up; the rest wait.
+    pub fn take(&self, most: usize) -> Vec<Command> {
+        self.0.lock().unwrap().try_iter().take(most).collect()
+    }
+}
+
 /// The OSC listener. Dropping it stops it.
 pub struct Listener {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    commands: Receiver<Command>,
+    commands: Commands,
     /// The port listened on: the one asked for, or the one given when 0
     /// was asked for.
     pub port: u16,
@@ -266,13 +279,18 @@ impl Listener {
                 }
             })
             .map_err(|e| format!("Can't start ({e})"))?;
-        Ok(Listener { stop, thread: Some(thread), commands, port })
+        Ok(Listener { stop, thread: Some(thread), commands: Commands(Arc::new(Mutex::new(commands))), port })
     }
 
-    /// What has been asked for since the last call, in order. At most
-    /// `most`, so a flood cannot hold the console up; the rest wait.
+    /// What it hears, for whoever carries it out.
+    pub fn commands(&self) -> Commands {
+        self.commands.clone()
+    }
+
+    /// What has been asked for since the last call, in order, at most
+    /// `most`.
     pub fn take(&self, most: usize) -> Vec<Command> {
-        self.commands.try_iter().take(most).collect()
+        self.commands.take(most)
     }
 }
 

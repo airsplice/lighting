@@ -37,3 +37,15 @@ impl Out {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The DMX thread sends a follow's MIDI Show Control.
+    #[test]
+    fn out_is_send() {
+        fn send<T: Send>() {}
+        send::<Out>();
+    }
+}

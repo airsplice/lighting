@@ -54,6 +54,48 @@ fn a_follow_fires_the_next_cue_and_its_triggers(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn what_playback_did_while_the_window_was_stuck_is_taken_in_before_anything_else(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    view.update(cx, |c, cx| {
+        let mut show = Show::demo();
+        show.cues[0].follow = Some(1.0);
+        show.cues[1].follow = Some(1.0);
+        c.load_show(show);
+        cx.notify();
+    });
+    let active = |view: &gpui::Entity<Console>, cx: &mut VisualTestContext| view.read_with(cx, |c, _| c.engine.active());
+    cx.simulate_keystrokes("space");
+    // The DMX thread's step when the follow is due, with the window not
+    // ticking: the cue goes and its triggers are sent without it.
+    let step = |view: &gpui::Entity<Console>, cx: &mut VisualTestContext, at: f64| view.update(cx, |c, _| c.playback.step(|| at, &c.output));
+    // What the window's own engine would have sent had it ticked then.
+    let on_the_wire = view.read_with(cx, |c, _| {
+        let mut book = c.engine.replica();
+        assert_eq!(book.tick(&c.show, 1.0), Some(CueNumber::whole(2)));
+        book.universes(&c.show, 1.0)
+    });
+    step(&view, cx, 1.0);
+    assert_eq!(view.read_with(cx, |c, _| c.output.frame().universes), on_the_wire, "cue 2 is on the wire");
+    assert_eq!(active(&view, cx), Some(CueNumber::whole(1)), "the window has not been told yet");
+    // Its next tick tells it.
+    set_time(&view, cx, 1.1);
+    view.update(cx, |c, cx| c.tick(cx));
+    assert_eq!(active(&view, cx), Some(CueNumber::whole(2)));
+    let notice = view.read_with(cx, |c, _| c.notice.clone()).unwrap();
+    assert!(notice.0.starts_with("Cue 2:"), "its OSC was attempted: {notice:?}");
+    // The next follow goes too, and BACK is pressed before any tick: it is
+    // back from cue 3, where the stage is, not from cue 2.
+    step(&view, cx, 2.0);
+    set_time(&view, cx, 2.1);
+    cx.simulate_keystrokes("shift-space");
+    assert_eq!(active(&view, cx), Some(CueNumber::whole(2)));
+    // BACK cancelled the follow, there as here.
+    step(&view, cx, 9.0);
+    view.update(cx, |c, cx| c.tick(cx));
+    assert_eq!(active(&view, cx), Some(CueNumber::whole(2)));
+}
+
+#[gpui::test]
 fn master_and_blackout_scale_intensity_only(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, None);
     with_demo(&view, cx);

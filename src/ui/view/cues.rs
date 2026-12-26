@@ -1,54 +1,23 @@
 //! The cue list, and the editor for the cue open in it.
 
 use super::*;
+use crate::show::{Cue, CueNumber};
 
 impl Console {
     pub(super) fn render_cues(&self, cx: &mut Context<Self>) -> AnyElement {
-        let now = self.now();
-        let active = self.engine.active();
-        let pending = self.engine.pending(&self.show).map(|c| c.number);
-        let progress = self.engine.progress(now);
-        let rows = self.show.cues.iter().enumerate().map(|(ix, cue)| {
-            let number = cue.number;
-            let is_active = active == Some(number);
-            let is_pending = pending == Some(number);
-            let selected = self.cue_selected == Some(number);
-            let triggers = !cue.osc.trim().is_empty() || !cue.msc.trim().is_empty();
-            div()
-                .id(("cue", ix))
-                .debug_selector(move || format!("cue {number}"))
-                .relative()
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .text_sm()
-                .border_l_2()
-                .border_color(if is_active { Theme::success() } else if is_pending { Theme::warning() } else { gpui::transparent_black() })
-                .when(selected, |el| el.bg(Theme::selected()))
-                .hover(|s| s.bg(Theme::hover()))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                    if e.click_count() == 2 {
-                        this.go_to(number, cx);
-                    } else {
-                        this.select_cue(number, cx);
-                    }
-                }))
-                .when_some(progress.filter(|_| is_active), |el, p| {
-                    el.child(div().absolute().left_0().top_0().bottom_0().w(gpui::relative(p)).bg(Theme::success().opacity(0.15)))
-                })
-                .child(mono(number.to_string()).w(px(44.)).flex_none().text_color(if is_active { Theme::success() } else { Theme::text() }))
-                .child(one_line(div().text_color(if cue.label.is_empty() { Theme::text_placeholder() } else { Theme::text() })).child(if cue.label.is_empty() {
-                    "No label".to_string()
-                } else {
-                    cue.label.clone()
-                }))
-                .when(triggers, |el| el.child(icon(Icon::Remote, px(12.), Theme::text_muted())))
-                .when_some(cue.follow, |el, f| el.child(div().flex_none().text_xs().text_color(Theme::warning()).child(format!("F {}", secs(f)))))
-                .child(mono(secs(cue.fade)).flex_none().w(px(40.)).flex().justify_end().text_xs().text_color(Theme::text_muted()))
-        }).collect::<Vec<_>>();
+        // Only the rows in sight are made: a festival's list is thousands of cues,
+        // and each would be made again every frame a fade runs.
+        let list = gpui::uniform_list("cue-list", self.show.cues.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            let now = this.now();
+            let active = this.engine.active();
+            let pending = this.engine.pending(&this.show).map(|c| c.number);
+            let progress = this.engine.progress(now);
+            let end = range.end.min(this.show.cues.len());
+            let start = range.start.min(end);
+            this.show.cues[start..end].iter().enumerate().map(|(i, cue)| this.cue_row(start + i, cue, active, pending, progress, cx)).collect::<Vec<_>>()
+        }))
+        .flex_1()
+        .min_h_0();
         let editor = self.render_cue_editor(cx);
         div()
             .w(px(CUE_PANEL_WIDTH))
@@ -89,14 +58,58 @@ impl Console {
                     .id("cue-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
                     .when(self.show.cues.is_empty(), |el| {
                         el.child(div().px(px(10.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Set some levels, then press Record to make cue 1."))
                     })
-                    .children(rows),
+                    .child(list),
             )
             .children(editor)
             .into_any_element()
+    }
+
+    /// One row of the cue list.
+    fn cue_row(&self, ix: usize, cue: &Cue, active: Option<CueNumber>, pending: Option<CueNumber>, progress: Option<f32>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let number = cue.number;
+        let is_active = active == Some(number);
+        let is_pending = pending == Some(number);
+        let selected = self.cue_selected == Some(number);
+        let triggers = !cue.osc.trim().is_empty() || !cue.msc.trim().is_empty();
+        div()
+            .id(("cue", ix))
+            .debug_selector(move || format!("cue {number}"))
+            .relative()
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .text_sm()
+            .border_l_2()
+            .border_color(if is_active { Theme::success() } else if is_pending { Theme::warning() } else { gpui::transparent_black() })
+            .when(selected, |el| el.bg(Theme::selected()))
+            .hover(|s| s.bg(Theme::hover()))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                if e.click_count() == 2 {
+                    this.go_to(number, cx);
+                } else {
+                    this.select_cue(number, cx);
+                }
+            }))
+            .when_some(progress.filter(|_| is_active), |el, p| {
+                el.child(div().absolute().left_0().top_0().bottom_0().w(gpui::relative(p)).bg(Theme::success().opacity(0.15)))
+            })
+            .child(mono(number.to_string()).w(px(44.)).flex_none().text_color(if is_active { Theme::success() } else { Theme::text() }))
+            .child(one_line(div().text_color(if cue.label.is_empty() { Theme::text_placeholder() } else { Theme::text() })).child(if cue.label.is_empty() {
+                "No label".to_string()
+            } else {
+                cue.label.clone()
+            }))
+            .when(triggers, |el| el.child(icon(Icon::Remote, px(12.), Theme::text_muted())))
+            .when_some(cue.follow, |el, f| el.child(div().flex_none().text_xs().text_color(Theme::warning()).child(format!("F {}", secs(f)))))
+            .child(mono(secs(cue.fade)).flex_none().w(px(40.)).flex().justify_end().text_xs().text_color(Theme::text_muted()))
     }
 
     pub(super) fn render_cue_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

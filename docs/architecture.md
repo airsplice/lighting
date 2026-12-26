@@ -1,11 +1,12 @@
 # Architecture
 
-airsplice-lighting is one crate in four layers. Each depends only on the
+airsplice-lighting is one crate in layers. Each depends only on the
 layers below it.
 
 | Layer | Path | Depends on | Does |
 |---|---|---|---|
 | UI | `src/ui/` | everything below, GPUI | the window: state, what the user does, drawing |
+| Playback's time | `src/playback.rs` | `engine`, `output`, `remote`, `show` | plays a copy of the engine and the show on the DMX thread: fades, follows and their triggers, the remote's commands, the levels at each interval |
 | Output | `src/output/` | `show` | sends DMX (network or USB), fixtures' OSC and MIDI, Philips Hue lights' states, and cues' OSC and MIDI Show Control |
 | Remote | `src/remote.rs` | `show` | hears OSC and turns it into playback commands; its settings, kept on this computer |
 | Playback | `src/engine.rs` | `show` | tracking, fades, GO and BACK, recording, what goes on the wire (DMX levels, OSC and MIDI values, Hue states) |
@@ -18,6 +19,14 @@ Rules that hold the layers apart:
   The engine takes the time (`now`, in seconds) as an argument, so
   playback is exact and testable without waiting.
 - `output` knows nothing of cues or the UI: it sends what it is handed.
+  Its DMX thread asks whoever drives it (`Output::drive`) for the levels
+  before each send; that is `playback`.
+- What goes out never waits for the window. The UI owns the show and the
+  engine and edits them; `playback` has a copy of both, which the UI
+  replaces whenever anything changes (`Console::push_frame`), and moves it
+  on by the same clock. When the copy moves by itself (a follow, a
+  remote's GO), the UI takes where it has got to at its next tick, and
+  before anything of its own that moves playback (`Console::playing`).
 - Only `src/ui/` uses GPUI.
 - The `.airsplice` file format belongs to airsplice-player's
   `crates/file`, shared by both tools; `show::file` only fills in the
@@ -30,27 +39,31 @@ Rules that hold the layers apart:
 
 | Thread | Runs |
 |---|---|
-| UI (GPUI's main thread) | the window, and a 25 ms ticker that advances playback (fades, follows), fires cue triggers and hands the DMX thread a new frame |
-| `dmx-out` | sends the last frame it was handed 40 times a second over Art-Net or sACN, as desks do, so receivers never time out; refreshes the network interface list every 2 s |
+| UI (GPUI's main thread) | the window, and a 25 ms ticker that takes in what playback did by itself (so the window redraws), hands it the engine and the show as they are, and keeps the stage for the next launch. Nothing on the wire waits for it |
+| `dmx-out` | 40 times a second: steps playback (`Playback::step`: finishes fades, starts the follow that is due, carries out at most 32 of the remote's commands, renders the levels at that moment), then sends the levels over Art-Net or sACN, as desks do, so receivers never time out; refreshes the network interface list every 2 s |
+| `dmx-beside` | sends what the DMX thread must not wait for, in order: the OSC and MSC of cues that went by themselves, then OSC and MIDI fixtures' values that changed (the newest only) and Hue lights' states |
 | `dmx <port>` | with a USB interface: sends its universe about 40 times a second (a Pro message, or an Open DMX break, mark and frame), reopening the port every 2 s while it fails |
 | `hue` | one for each paired Philips Hue bridge: lists its lights and entertainment areas, sends one light at a time its latest state, at most ten a second, and starts, watches and stops the stream |
 | `hue stream` | while a bridge is streamed to: sends its entertainment area's lights their states 50 times a second |
-| `remote-osc` | while remote control is on: reads OSC from its UDP port and queues the commands; the UI's ticker carries out at most 32 a tick |
+| `remote-osc` | while remote control is on: reads OSC from its UDP port and queues the commands, which the DMX thread carries out |
 | `hue pairing` | while pairing: asks the bridge for a key each second until its button is pressed |
 
-OSC and MIDI Show Control are sent from the UI thread when a cue goes: one
-UDP datagram, or one MIDI message through a virtual CoreMIDI source. OSC and
-MIDI fixtures are sent from the UI thread too, each tick, only what changed.
+OSC and MIDI Show Control are sent when a cue goes: from the
+UI thread for GO from a key or a button, and from the thread beside the DMX
+thread for a follow or a remote's GO. It is one UDP datagram, or one MIDI
+message through a virtual CoreMIDI source. OSC and MIDI fixtures are sent
+from the thread beside the DMX thread, each interval, only what changed.
 
 ## From a key press to the stage
 
 1. GPUI dispatches the key to an action (`Go`) bound in `console::bind_keys`.
-2. `Console::go` asks the engine to start the next cue at `now`, and sends
-   that cue's OSC and MSC through `Output`.
-3. Each tick, `Console::push_frame` asks the engine for every universe's
-   levels at `now` (fade, programmer, grand master and blackout applied)
-   and hands them to the DMX thread.
-4. The view redraws from the same state.
+2. `Console::go` asks the engine to start the next cue at `now`, sends
+   that cue's OSC and MSC through `Output`, and hands playback the engine
+   as it now is (`Console::push_frame`).
+3. Every 25 ms the DMX thread asks playback's copy of the engine for every
+   universe's levels at that moment (fade, programmer, grand master and
+   blackout applied) and sends them.
+4. The view redraws from the UI's own engine, which is in the same state.
 
 ## The show (`src/show/`)
 
@@ -95,7 +108,7 @@ between them:
 
 | Model | Holds |
 |---|---|
-| `document` | the show's file, unsaved changes, and the working show kept between launches |
+| `document` | the show's file, unsaved changes (and how many changes and replacements there have been, so a save that finishes late does not clear a newer change), and the working show kept between launches |
 | `field` | the fields that can be typed in, and the text of the one being typed in |
 | `pointer` | the drag under way, where draggable controls were drawn, and pad geometry |
 | `stage` | what was on stage, kept in `stage.json` beside the working show a second at most after it changes and on quitting, and whether it is brought back at launch |

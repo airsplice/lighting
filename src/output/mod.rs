@@ -4,9 +4,13 @@
 //!
 //! DMX goes out continuously from its own thread, as desks do: receivers
 //! hold the last levels they heard and give up on a source that goes quiet
-//! for a few seconds. The console hands it each new frame of levels. A USB
-//! interface has a thread of its own (`usb`), and so does each Hue bridge
-//! (`hue`).
+//! for a few seconds. Before each send the thread asks whoever drives it
+//! (`Output::drive`: playback) for the levels at that moment, so what is
+//! on the wire never waits for the window. Nothing that can wait is done
+//! on that thread: fixtures' OSC and MIDI and what a cue fires, which may
+//! look a host name up or wait on a MIDI port, go out from a thread beside
+//! it (`Wire::set_values`, `Wire::later`). A USB interface has a thread of
+//! its own (`usb`), and so does each Hue bridge (`hue`).
 
 pub mod hue;
 pub mod midi;
@@ -15,10 +19,10 @@ pub mod packets;
 pub mod serial;
 pub mod usb;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::show::{OutputSettings, Protocol};
@@ -81,52 +85,153 @@ struct Fixtures {
     problems: BTreeMap<String, String>,
 }
 
+/// What the DMX thread runs before each send, to be given the levels to
+/// send (`Wire::set_frame`) as they are at that moment.
+type Driver = Box<dyn FnMut(&Wire) + Send>;
+
+/// Something to send that may take a while (`Wire::later`).
+type Job = Box<dyn FnOnce(&Wire) + Send>;
+
+/// OSC fixtures' values (host, port, address, value), MIDI fixtures'
+/// messages (output, message) and Hue lights' states (bridge, light,
+/// state).
+type Values = (Vec<(String, u16, String, f32)>, Vec<(String, Vec<u8>)>, Vec<(String, String, airsplice_fixture::hue::State)>);
+
+/// What waits for the thread beside the DMX thread.
+#[derive(Default)]
+struct Side {
+    /// In the order they were asked for.
+    jobs: VecDeque<Job>,
+    /// The newest only: values not sent before newer ones came are not
+    /// worth sending.
+    values: Option<Values>,
+    /// Something taken from here is being sent.
+    busy: bool,
+}
+
+/// The output and its threads. Everything that sends is in `Wire`, which
+/// this derefs to.
 pub struct Output {
-    shared: Arc<Mutex<Shared>>,
-    stop: Arc<AtomicBool>,
+    wire: Arc<Wire>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The thread beside it, for what may take a while to send.
+    beside: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Everything that sends, shared between the console and the DMX thread:
+/// each part is behind its own lock, held only while it is used.
+pub struct Wire {
+    shared: Mutex<Shared>,
+    stop: AtomicBool,
     socket: Option<UdpSocket>,
-    midi: Result<midi::Out, String>,
+    midi: Mutex<Result<midi::Out, String>>,
     /// The USB interface sending, and which it is.
     usb: Mutex<Option<((usb::Kind, String), usb::Interface)>>,
     fixtures: Mutex<Fixtures>,
     /// The Philips Hue bridges paired, and whether their lights or problems
     /// have changed since last asked.
-    hue: Vec<hue::Link>,
+    hue: Mutex<Vec<hue::Link>>,
     hue_changed: Arc<AtomicBool>,
+    driver: Mutex<Option<Driver>>,
+    side: Mutex<Side>,
+    side_wake: Condvar,
+    /// There is a thread beside the DMX thread; without, what would be
+    /// its work is done at once by whoever asks.
+    beside: bool,
     /// Sends nothing (tests).
     silent: bool,
+}
+
+impl std::ops::Deref for Output {
+    type Target = Wire;
+
+    fn deref(&self) -> &Wire {
+        &self.wire
+    }
 }
 
 impl Output {
     /// Start the DMX thread and open the MIDI port.
     pub fn start() -> Self {
-        let shared = Arc::new(Mutex::new(Shared::default()));
-        let stop = Arc::new(AtomicBool::new(false));
         let socket = UdpSocket::bind("0.0.0.0:0").ok();
         if let Some(s) = &socket {
             let _ = s.set_broadcast(true);
         }
-        let thread = socket.as_ref().and_then(|s| s.try_clone().ok()).map(|socket| {
-            let (shared, stop) = (shared.clone(), stop.clone());
-            std::thread::Builder::new().name("dmx-out".into()).spawn(move || run(socket, shared, stop)).expect("spawn the DMX thread")
-        });
-        Output { shared, stop, thread, socket, midi: midi::Out::open(), usb: Mutex::new(None), fixtures: Mutex::default(), hue: Vec::new(), hue_changed: Arc::default(), silent: false }
+        let wire = Arc::new(Wire { socket, midi: Mutex::new(midi::Out::open()), beside: true, ..Wire::bare() });
+        let theirs = wire.clone();
+        // With no socket too: a USB interface is still given its levels.
+        let thread = std::thread::Builder::new().name("dmx-out".into()).spawn(move || run(&theirs)).expect("spawn the DMX thread");
+        let theirs = wire.clone();
+        let beside = std::thread::Builder::new().name("dmx-beside".into()).spawn(move || run_beside(&theirs)).expect("spawn the thread beside the DMX thread");
+        Output { wire, thread: Some(thread), beside: Some(beside) }
     }
 
-    /// Output that sends nothing, for tests.
+    /// Output that sends nothing and has no threads, for tests.
     pub fn silent() -> Self {
-        Output {
-            shared: Arc::default(),
-            stop: Arc::default(),
-            thread: None,
+        Output { wire: Arc::new(Wire { silent: true, ..Wire::bare() }), thread: None, beside: None }
+    }
+
+    /// Have the DMX thread run `driver` before each send, every
+    /// `DMX_INTERVAL`, from now on: it is what calls `set_frame`.
+    pub fn drive(&self, driver: impl FnMut(&Wire) + Send + 'static) {
+        *self.driver.lock().unwrap() = Some(Box::new(driver));
+    }
+}
+
+impl Wire {
+    /// With nothing open to send through.
+    fn bare() -> Self {
+        Wire {
+            shared: Mutex::default(),
+            stop: AtomicBool::new(false),
             socket: None,
-            midi: Err("off".into()),
+            midi: Mutex::new(Err("off".into())),
             usb: Mutex::new(None),
             fixtures: Mutex::default(),
-            hue: Vec::new(),
+            hue: Mutex::default(),
             hue_changed: Arc::default(),
-            silent: true,
+            driver: Mutex::new(None),
+            side: Mutex::default(),
+            side_wake: Condvar::new(),
+            beside: false,
+            silent: false,
+        }
+    }
+
+    /// Do `job`, which sends something and may take a while, off this
+    /// thread: after the jobs asked for before it, on the thread beside the
+    /// DMX thread. With no such thread (tests), now.
+    pub fn later(&self, job: impl FnOnce(&Wire) + Send + 'static) {
+        if !self.beside {
+            return job(self);
+        }
+        self.side.lock().unwrap().jobs.push_back(Box::new(job));
+        self.side_wake.notify_one();
+    }
+
+    /// What OSC and MIDI fixtures and Hue lights should show from now on
+    /// (`send_fixtures`, `send_hue`), sent off this thread as `later` does.
+    pub fn set_values(&self, osc: Vec<(String, u16, String, f32)>, midi: Vec<(String, Vec<u8>)>, hue: Vec<(String, String, airsplice_fixture::hue::State)>) {
+        if !self.beside {
+            self.send_fixtures(&osc, &midi);
+            self.send_hue(&hue);
+            return;
+        }
+        self.side.lock().unwrap().values = Some((osc, midi, hue));
+        self.side_wake.notify_one();
+    }
+
+    /// Wait until everything handed to `later` and `set_values` so far has
+    /// been sent.
+    #[cfg(test)]
+    pub fn sent(&self) {
+        loop {
+            let side = self.side.lock().unwrap();
+            if side.jobs.is_empty() && side.values.is_none() && !side.busy {
+                return;
+            }
+            drop(side);
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -153,7 +258,12 @@ impl Output {
             _ => None,
         };
         if usb.as_ref().map(|(k, _)| k) != want.as_ref() {
-            *usb = want.map(|(kind, port)| ((kind, port.clone()), usb::Interface::start(kind, &port)));
+            let old = std::mem::replace(&mut *usb, want.map(|(kind, port)| ((kind, port.clone()), usb::Interface::start(kind, &port))));
+            // Dropping an interface waits for its thread to let go of the
+            // port: not here, on the DMX thread, which has time to keep.
+            if let Some(old) = old {
+                let _ = std::thread::Builder::new().name("dmx usb close".into()).spawn(move || drop(old));
+            }
         }
         if let Some((_, iface)) = usb.as_ref() {
             iface.set(frame.universes.get(&frame.usb_universe.max(1)).map_or(&[0u8; 512][..], |u| &u[..]));
@@ -221,16 +331,17 @@ impl Output {
 
     /// The Hue bridges to send to. Those already connected stay so, and
     /// are told which of their entertainment areas to stream to.
-    pub fn set_hue_bridges(&mut self, bridges: &[hue::Bridge]) {
+    pub fn set_hue_bridges(&self, bridges: &[hue::Bridge]) {
         if self.silent {
             return;
         }
         let same = |l: &hue::Link, b: &hue::Bridge| hue::Bridge { area: None, ..l.bridge().clone() } == hue::Bridge { area: None, ..b.clone() };
-        self.hue.retain(|l| bridges.iter().any(|b| same(l, b)));
+        let mut hue = self.hue.lock().unwrap();
+        hue.retain(|l| bridges.iter().any(|b| same(l, b)));
         for b in bridges {
-            match self.hue.iter().find(|l| same(l, b)) {
+            match hue.iter().find(|l| same(l, b)) {
                 Some(l) => l.set_area(b.area.clone()),
-                None => self.hue.push(hue::Link::start(b.clone(), self.hue_changed.clone())),
+                None => hue.push(hue::Link::start(b.clone(), self.hue_changed.clone())),
             }
         }
         self.hue_changed.store(true, Ordering::Relaxed);
@@ -238,38 +349,39 @@ impl Output {
 
     /// What Hue lights should show: (bridge, light, state).
     pub fn send_hue(&self, states: &[(String, String, airsplice_fixture::hue::State)]) {
+        let hue = self.hue.lock().unwrap();
         // After `send_fixtures`, which starts the problems afresh.
-        if !self.silent && states.iter().any(|(b, ..)| !self.hue.iter().any(|l| l.bridge().id == *b)) {
+        if !self.silent && states.iter().any(|(b, ..)| !hue.iter().any(|l| l.bridge().id == *b)) {
             self.fixtures.lock().unwrap().problems.insert("Hue".into(), "a patched light's bridge is not paired with this computer".into());
         }
-        for link in &self.hue {
+        for link in hue.iter() {
             link.set(states.iter().filter(|(b, ..)| *b == link.bridge().id).map(|(_, l, s)| (l.clone(), *s)).collect());
         }
     }
 
     /// Look for the bridges' lights again.
     pub fn look_for_hue_lights(&self) {
-        self.hue.iter().for_each(hue::Link::look);
+        self.hue.lock().unwrap().iter().for_each(hue::Link::look);
     }
 
     /// The lights on each bridge, by its id.
     pub fn hue_lights(&self) -> Vec<(String, hue::Light)> {
-        self.hue.iter().flat_map(|l| l.lights().into_iter().map(|light| (l.bridge().id.clone(), light))).collect()
+        self.hue.lock().unwrap().iter().flat_map(|l| l.lights().into_iter().map(|light| (l.bridge().id.clone(), light))).collect()
     }
 
     /// The entertainment areas on each bridge, by its id.
     pub fn hue_areas(&self) -> Vec<(String, hue::Area)> {
-        self.hue.iter().flat_map(|l| l.areas().into_iter().map(|a| (l.bridge().id.clone(), a))).collect()
+        self.hue.lock().unwrap().iter().flat_map(|l| l.areas().into_iter().map(|a| (l.bridge().id.clone(), a))).collect()
     }
 
     /// Whether a bridge is being streamed to.
     pub fn hue_streaming(&self, bridge: &str) -> bool {
-        self.hue.iter().any(|l| l.bridge().id == bridge && l.is_streaming())
+        self.hue.lock().unwrap().iter().any(|l| l.bridge().id == bridge && l.is_streaming())
     }
 
     /// Why a bridge, or a light on it, is not reached.
     pub fn hue_problem(&self, bridge: &str) -> Option<String> {
-        self.hue.iter().find(|l| l.bridge().id == bridge).and_then(hue::Link::problem)
+        self.hue.lock().unwrap().iter().find(|l| l.bridge().id == bridge).and_then(hue::Link::problem)
     }
 
     /// Whether the bridges' lights or problems changed since last asked.
@@ -281,7 +393,7 @@ impl Output {
     /// not reached.
     pub fn fixture_problems(&self) -> BTreeMap<String, String> {
         let mut problems = self.fixtures.lock().unwrap().problems.clone();
-        problems.extend(self.hue.iter().filter_map(|l| Some((l.bridge().name.clone(), l.problem()?))));
+        problems.extend(self.hue.lock().unwrap().iter().filter_map(|l| Some((l.bridge().name.clone(), l.problem()?))));
         problems
     }
 
@@ -316,16 +428,16 @@ impl Output {
     }
 
     /// Send a cue's MIDI Show Control text.
-    pub fn send_msc(&mut self, settings: &OutputSettings, text: &str) -> Result<String, String> {
+    pub fn send_msc(&self, settings: &OutputSettings, text: &str) -> Result<String, String> {
         let message = packets::parse_msc(text, settings.msc_device, settings.msc_format.byte())?;
-        let midi = self.midi.as_mut().map_err(|e| e.clone())?;
-        midi.send(&message)?;
+        let mut midi = self.midi.lock().unwrap();
+        midi.as_mut().map_err(|e| e.clone())?.send(&message)?;
         Ok(text.trim().to_uppercase())
     }
 
     /// The MIDI port's name, or why there is none.
     pub fn midi_status(&self) -> Result<&'static str, String> {
-        self.midi.as_ref().map(|_| midi::PORT_NAME).map_err(|e| e.clone())
+        self.midi.lock().unwrap().as_ref().map(|_| midi::PORT_NAME).map_err(|e| e.clone())
     }
 }
 
@@ -333,6 +445,14 @@ impl Drop for Output {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        // What drove it may hold more than this does: let go of it now.
+        *self.driver.lock().unwrap() = None;
+        // What was still to be sent is, before the thread beside it ends.
+        drop(self.wire.side.lock().unwrap());
+        self.side_wake.notify_all();
+        if let Some(t) = self.beside.take() {
             let _ = t.join();
         }
     }
@@ -360,7 +480,33 @@ pub fn broadcast_addresses() -> Vec<Ipv4Addr> {
     out
 }
 
-fn run(socket: UdpSocket, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
+/// The thread beside the DMX thread: sends what `Wire::later` and
+/// `Wire::set_values` hand it, jobs first and in order, until the output
+/// stops and nothing is left.
+fn run_beside(wire: &Wire) {
+    loop {
+        let mut side = wire.side.lock().unwrap();
+        side.busy = false;
+        while side.jobs.is_empty() && side.values.is_none() {
+            if wire.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            side = wire.side_wake.wait(side).unwrap();
+        }
+        side.busy = true;
+        let (jobs, values) = (std::mem::take(&mut side.jobs), side.values.take());
+        drop(side);
+        for job in jobs {
+            job(wire);
+        }
+        if let Some((osc, midi, hue)) = values {
+            wire.send_fixtures(&osc, &midi);
+            wire.send_hue(&hue);
+        }
+    }
+}
+
+fn run(wire: &Wire) {
     let mut sequence: u8 = 0;
     let mut last = Frame::default();
     let mut broadcasts = broadcast_addresses();
@@ -368,6 +514,7 @@ fn run(socket: UdpSocket, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
     let send = |frame: &Frame, sequence: u8, terminated: bool, broadcasts: &[Ipv4Addr]| -> Option<String> {
         // A USB interface has its own thread.
         let protocol = frame.protocol.filter(|p| !p.is_usb())?;
+        let Some(socket) = &wire.socket else { return Some("no network socket".into()) };
         for (universe, slots) in &frame.universes {
             let (to, number) = match destination(protocol, &frame.host, *universe) {
                 Ok(d) => d,
@@ -390,13 +537,19 @@ fn run(socket: UdpSocket, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
         }
         None
     };
-    while !stop.load(Ordering::Relaxed) {
+    // When the next send is due: every `DMX_INTERVAL` whatever a send takes.
+    let mut due = Instant::now();
+    while !wire.stop.load(Ordering::Relaxed) {
         // Networks come and go (Wi-Fi, a cable plugged in).
         if looked.elapsed() > Duration::from_secs(2) {
             broadcasts = broadcast_addresses();
             looked = Instant::now();
         }
-        let frame = shared.lock().unwrap().frame.clone();
+        // The levels as they are now, from whoever drives this.
+        if let Some(driver) = wire.driver.lock().unwrap().as_mut() {
+            driver(wire);
+        }
+        let frame = wire.shared.lock().unwrap().frame.clone();
         // sACN universes no longer sent are let go of straight away.
         if last.protocol == Some(Protocol::Sacn) && (frame.protocol != last.protocol || frame.host != last.host) {
             send(&last, sequence, true, &broadcasts);
@@ -404,9 +557,15 @@ fn run(socket: UdpSocket, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>) {
         // Sequence numbers start at 1: Art-Net's 0 means none.
         sequence = sequence.wrapping_add(1).max(1);
         let error = send(&frame, sequence, false, &broadcasts);
-        shared.lock().unwrap().error = error;
+        wire.shared.lock().unwrap().error = error;
         last = frame;
-        std::thread::sleep(DMX_INTERVAL);
+        due += DMX_INTERVAL;
+        match due.checked_duration_since(Instant::now()) {
+            Some(wait) => std::thread::sleep(wait),
+            // Held up for longer than an interval (the computer slept):
+            // carry on from now, not in a burst to catch up.
+            None => due = Instant::now(),
+        }
     }
     if last.protocol == Some(Protocol::Sacn) {
         for _ in 0..3 {
