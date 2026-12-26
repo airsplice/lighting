@@ -21,18 +21,17 @@ serde_json = "1.0.154"
 dirs = "7.0.0"
 # Lists the network interfaces, so Art-Net is broadcast on each one.
 if-addrs = "0.15.0"
-# Art-Net and sACN packets (crates/dmx).
+# Art-Net and sACN packets (airsplice-common).
 airsplice-dmx = { path = "../common/crates/dmx" }
 # Shows are saved in .airsplice files, the documents Airsplice tools share,
-# under a `lighting` section. The crate lives in airsplice-player, checked
-# out beside this repository.
+# under a `lighting` section.
 airsplice-file = { path = "../common/crates/file" }
 # The palette, icons and small components the apps share, and the allocator
 # setting.
 airsplice-ui = { path = "../common/crates/ui" }
 airsplice-memory = { path = "../common/crates/memory" }
 # Fixture types (DMX, OSC, MIDI and Hue modes), the Open Fixture Library and
-# GDTF import (crates/fixture).
+# GDTF import.
 airsplice-fixture = { path = "../common/crates/fixture" }
 serde_norway = "0.9.42"
 # HTTPS to Philips Hue bridges, with the TLS library GPUI already brings.
@@ -76,5 +75,5 @@ lto = "thin"
 
 [patch.crates-io]
 # xattr (via GPUI) no longer builds on Linux with current libc; this uses
-# airsplice-player's patched copy, as airsplice-display does.
+# airsplice-common's patched copy, as the other Airsplice tools do.
 xattr = { path = "../common/vendor/xattr" }
