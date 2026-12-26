@@ -113,6 +113,26 @@ const RETRY: Duration = Duration::from_secs(2);
 const RESEND: Duration = Duration::from_secs(10);
 const RESEND_MOST: usize = 32;
 
+/// How long a host name's address is kept, and how long a name that did
+/// not resolve is left alone before it is tried again: a show network often
+/// has no DNS, and each failed lookup can take seconds.
+const NAME_KEPT: Duration = Duration::from_secs(60);
+const NAME_FAILED: Duration = Duration::from_secs(10);
+
+/// Host names looked up, by name and port, with when. Behind its own lock,
+/// so a lookup never holds up what is sent meanwhile.
+struct Names {
+    found: HashMap<(String, u16), (Result<SocketAddr, String>, Instant)>,
+    kept: Duration,
+    failed: Duration,
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        Names { found: HashMap::new(), kept: NAME_KEPT, failed: NAME_FAILED }
+    }
+}
+
 /// OSC and MIDI fixtures: what was last sent, to send only changes, and
 /// the MIDI outputs open.
 struct Fixtures {
@@ -192,6 +212,7 @@ pub struct Wire {
     /// The USB interface sending, and which it is.
     usb: Mutex<Option<((usb::Kind, String), usb::Interface)>>,
     fixtures: Mutex<Fixtures>,
+    names: Mutex<Names>,
     /// The Philips Hue bridges paired, and whether their lights or problems
     /// have changed since last asked.
     hue: Mutex<Vec<hue::Link>>,
@@ -266,6 +287,7 @@ impl Wire {
             midi: Mutex::new(Err("off".into())),
             usb: Mutex::new(None),
             fixtures: Mutex::default(),
+            names: Mutex::default(),
             hue: Mutex::default(),
             hue_changed: Arc::default(),
             driver: Mutex::new(None),
@@ -348,6 +370,32 @@ impl Wire {
         }
     }
 
+    /// Where OSC for `host` goes: an IP address as it is, a name looked up
+    /// once, its answer kept for a minute, and a failure for ten seconds,
+    /// so a name that does not resolve is not asked for at every step.
+    fn resolve(&self, host: &str, port: u16) -> Result<SocketAddr, String> {
+        self.resolve_with(host, port, |to| to.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)))
+    }
+
+    fn resolve_with(&self, host: &str, port: u16, lookup: impl FnOnce(&str) -> Option<SocketAddr>) -> Result<SocketAddr, String> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(SocketAddr::new(ip, port));
+        }
+        let key = (host.to_string(), port);
+        {
+            let names = held(&self.names);
+            if let Some((found, at)) = names.found.get(&key)
+                && at.elapsed() < if found.is_ok() { names.kept } else { names.failed }
+            {
+                return found.clone();
+            }
+        }
+        // Not holding the lock: a lookup can take seconds.
+        let found = lookup(&format!("{host}:{port}")).ok_or_else(|| format!("{host} not found"));
+        held(&self.names).found.insert(key, (found.clone(), Instant::now()));
+        found
+    }
+
     /// Send OSC and MIDI fixtures' values that changed since last time.
     pub fn send_fixtures(&self, osc: &[(String, u16, String, f32)], midi: &[(String, Vec<u8>)]) {
         if self.silent {
@@ -369,7 +417,7 @@ impl Wire {
             }
             let to = format!("{host}:{port}");
             let sent = self.socket.as_ref().ok_or_else(|| "no network socket".to_string()).and_then(|s| {
-                let addr = to.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)).ok_or_else(|| format!("{host} not found"))?;
+                let addr = self.resolve(host, *port)?;
                 s.send_to(&osc::message(path, &[osc::OscType::Float(*v)]), addr).map(|_| ()).map_err(|e| e.to_string())
             });
             match sent {
@@ -530,9 +578,11 @@ impl Wire {
     pub fn send_osc(&self, settings: &OutputSettings, text: &str) -> Result<String, String> {
         let messages = osc::parse_text(text)?;
         let socket = self.socket.as_ref().ok_or("no network socket")?;
+        // The host is looked up once for all the messages, not for each.
         let to = format!("{}:{}", settings.osc_host.trim(), settings.osc_port);
+        let addr = self.resolve(settings.osc_host.trim(), settings.osc_port).map_err(|e| format!("OSC to {to}: {e}"))?;
         for (address, args) in &messages {
-            socket.send_to(&osc::message(address, args), &to).map_err(|e| format!("OSC to {to}: {e}"))?;
+            socket.send_to(&osc::message(address, args), addr).map_err(|e| format!("OSC to {to}: {e}"))?;
         }
         Ok(messages.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>().join(", "))
     }
@@ -969,5 +1019,47 @@ mod tests {
         }
         f.forget_port("IAC");
         assert_eq!(f.midi.keys().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["Other", "Other"]);
+    }
+
+    #[test]
+    fn a_name_that_does_not_resolve_is_not_looked_up_at_every_step() {
+        let wire = Wire::bare();
+        let looked = std::cell::Cell::new(0);
+        let fails = |_: &str| {
+            looked.set(looked.get() + 1);
+            None
+        };
+        for _ in 0..50 {
+            assert_eq!(wire.resolve_with("desk.invalid", 8000, fails), Err("desk.invalid not found".into()));
+        }
+        assert_eq!(looked.get(), 1, "once, then the failure is kept");
+        // After the backoff it is tried again.
+        held(&wire.names).failed = Duration::ZERO;
+        let _ = wire.resolve_with("desk.invalid", 8000, fails);
+        assert_eq!(looked.get(), 2);
+        // A name that resolves is kept, and an address is never looked up.
+        let there = |_: &str| Some("10.0.0.7:8000".parse().unwrap());
+        assert_eq!(wire.resolve_with("laptop.local", 8000, there), Ok("10.0.0.7:8000".parse().unwrap()));
+        assert_eq!(wire.resolve_with("laptop.local", 8000, fails), Ok("10.0.0.7:8000".parse().unwrap()));
+        assert_eq!(wire.resolve_with("10.1.2.3", 9, |_| unreachable!()), Ok("10.1.2.3:9".parse().unwrap()));
+        assert_eq!(looked.get(), 2);
+    }
+
+    #[test]
+    fn a_cues_several_osc_messages_look_their_host_up_once() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let settings = OutputSettings { osc_host: "show-laptop".into(), osc_port: receiver.local_addr().unwrap().port(), ..OutputSettings::default() };
+        let output = Output::start();
+        // Its name already answered, as a first look-up would have.
+        held(&output.names).found.insert(("show-laptop".into(), settings.osc_port), (Ok(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), settings.osc_port)), Instant::now()));
+        assert_eq!(output.send_osc(&settings, "/a; /b; /c"), Ok("/a, /b, /c".into()));
+        let mut buf = [0u8; 64];
+        for _ in 0..3 {
+            receiver.recv_from(&mut buf).unwrap();
+        }
+        // A name that does not resolve is an error, said once.
+        let nowhere = OutputSettings { osc_host: "nowhere.invalid".into(), ..settings };
+        assert!(output.send_osc(&nowhere, "/a; /b").unwrap_err().contains("nowhere.invalid not found"));
     }
 }

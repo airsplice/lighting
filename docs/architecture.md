@@ -70,7 +70,7 @@ from the thread beside the DMX thread, each interval, only what changed.
 What was last sent is forgotten when a show is loaded, a MIDI output that
 was missing is opened again (it is sent its state afresh), and an OSC value
 that has not changed is sent again after ten seconds (32 at most a call),
-since UDP loses datagrams.
+since UDP loses datagrams. OSC host names are looked up once and kept for a minute; one that does not resolve is not tried again for ten seconds. A cue's OSC looks its host up once for all its messages.
 
 ## From a key press to the stage
 
