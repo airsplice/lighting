@@ -38,6 +38,8 @@ fn main() {
     // The show being worked on is kept here between launches.
     let store = dirs::config_dir().map(|d| d.join("airsplice-lighting").join("working.json"));
 
+    let cid = airsplice_lighting::output::cid::path(store.as_deref());
+
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]
         dock_icon();
@@ -77,7 +79,7 @@ fn main() {
                 focus: true,
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Console::new(store, Output::start(), window, cx)),
+            |window, cx| cx.new(|cx| Console::new(store, Output::start_as(airsplice_lighting::output::cid::open(cid.as_deref())), window, cx)),
         )
         .expect("failed to open the main window");
         cx.on_window_closed(|cx| {

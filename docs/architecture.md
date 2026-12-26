@@ -50,6 +50,13 @@ Rules that hold the layers apart:
 | `remote-osc` | while remote control is on: reads OSC from its UDP port and queues the commands, which the DMX thread carries out |
 | `hue pairing` | while pairing: asks the bridge for a key each second until its button is pressed |
 
+sACN is sent as source `output::cid` (a UUID made once and kept in `sacn.json`
+beside the working show, not in the show). When a universe leaves the
+patch, or the protocol or host changes, its sACN stream is terminated:
+three packets, each with its own sequence number. Art-Net universes go to
+32768 and sACN's to 63999 (`Protocol::max_universe`); a universe a protocol
+cannot carry is reported and the others are still sent.
+
 If `dmx-out` or `dmx-beside` ends before the output is stopped (it
 panicked), the status bar says so (`Wire::dmx_error`, `fixture_problems`)
 in place of the last status it stored; the locks they shared stay usable,

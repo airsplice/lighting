@@ -12,6 +12,7 @@
 //! it (`Wire::set_values`, `Wire::later`). A USB interface has a thread of
 //! its own (`usb`), and so does each Hue bridge (`hue`).
 
+pub mod cid;
 pub mod hue;
 pub mod midi;
 pub mod serial;
@@ -27,9 +28,11 @@ use airsplice_remote::{msc, osc};
 
 use crate::show::{OutputSettings, Protocol};
 
-/// Who this console says it is in the sACN packets it sends: its component
-/// id, its name and sACN's default priority.
-pub const SACN_SOURCE: airsplice_dmx::SacnSource = airsplice_dmx::SacnSource { cid: *b"airsplice-light!", name: "Airsplice Lighting", priority: 100 };
+/// Who a console with component id `cid` says it is in the sACN packets it
+/// sends: that id (see `cid`), its name and sACN's default priority.
+pub fn sacn_source(cid: [u8; 16]) -> airsplice_dmx::SacnSource<'static> {
+    airsplice_dmx::SacnSource { cid, name: "Airsplice Lighting", priority: 100 }
+}
 
 /// How often DMX is sent: under Art-Net's limit of 44 a second.
 pub const DMX_INTERVAL: Duration = Duration::from_millis(25);
@@ -52,6 +55,9 @@ pub struct Frame {
 /// optionally with a port; empty is broadcast (255.255.255.255, sent on as
 /// each network's own broadcast address) or multicast.
 pub fn destination(protocol: Protocol, host: &str, universe: u16) -> Result<(SocketAddr, u16), String> {
+    if !protocol.is_usb() && !(1..=protocol.max_universe()).contains(&universe) {
+        return Err(format!("universe {universe} is not one {} can send: 1 to {}", protocol.label(), protocol.max_universe()));
+    }
     let (default_ip, port, number): (IpAddr, u16, u16) = match protocol {
         Protocol::ArtNet => (Ipv4Addr::BROADCAST.into(), airsplice_dmx::ARTNET_PORT, universe.checked_sub(1).ok_or("universes start at 1")?),
         Protocol::Sacn => (airsplice_dmx::sacn_group(universe).into(), airsplice_dmx::SACN_PORT, universe),
@@ -154,6 +160,8 @@ pub struct Wire {
     dmx_dead: AtomicBool,
     beside_dead: AtomicBool,
     socket: Option<UdpSocket>,
+    /// This console's sACN component id.
+    cid: [u8; 16],
     midi: Mutex<Result<airsplice_midi::VirtualSource, String>>,
     /// The USB interface sending, and which it is.
     usb: Mutex<Option<((usb::Kind, String), usb::Interface)>>,
@@ -181,13 +189,18 @@ impl std::ops::Deref for Output {
 }
 
 impl Output {
-    /// Start the DMX thread and open the MIDI port.
+    /// Start the DMX thread and open the MIDI port, as a new sACN source.
     pub fn start() -> Self {
+        Self::start_as(cid::make())
+    }
+
+    /// `start`, as the sACN source with component id `cid`.
+    pub fn start_as(cid: [u8; 16]) -> Self {
         let socket = UdpSocket::bind("0.0.0.0:0").ok();
         if let Some(s) = &socket {
             let _ = s.set_broadcast(true);
         }
-        let wire = Arc::new(Wire { socket, midi: Mutex::new(midi::open()), beside: true, ..Wire::bare() });
+        let wire = Arc::new(Wire { socket, cid, midi: Mutex::new(midi::open()), beside: true, ..Wire::bare() });
         let theirs = wire.clone();
         // With no socket too: a USB interface is still given its levels.
         let thread = std::thread::Builder::new().name("dmx-out".into()).spawn(move || {
@@ -223,6 +236,7 @@ impl Wire {
             dmx_dead: AtomicBool::new(false),
             beside_dead: AtomicBool::new(false),
             socket: None,
+            cid: [0; 16],
             midi: Mutex::new(Err("off".into())),
             usb: Mutex::new(None),
             fixtures: Mutex::default(),
@@ -556,17 +570,23 @@ fn run(wire: &Wire) {
     let mut last = Frame::default();
     let mut broadcasts = broadcast_addresses();
     let mut looked = Instant::now();
+    let source = sacn_source(wire.cid);
     let send = |frame: &Frame, sequence: u8, terminated: bool, broadcasts: &[Ipv4Addr]| -> Option<String> {
         // A USB interface has its own thread.
         let protocol = frame.protocol.filter(|p| !p.is_usb())?;
         let Some(socket) = &wire.socket else { return Some("no network socket".into()) };
+        // One universe that cannot be sent does not stop the others.
+        let mut error = None;
         for (universe, slots) in &frame.universes {
             let (to, number) = match destination(protocol, &frame.host, *universe) {
                 Ok(d) => d,
-                Err(e) => return Some(e),
+                Err(e) => {
+                    error.get_or_insert(e);
+                    continue;
+                }
             };
             let packet = match protocol {
-                Protocol::Sacn => airsplice_dmx::sacn(&SACN_SOURCE, number, sequence, slots, terminated),
+                Protocol::Sacn => airsplice_dmx::sacn(&source, number, sequence, slots, terminated),
                 _ => airsplice_dmx::artnet(number, sequence, slots),
             };
             let targets: Vec<SocketAddr> = if to.ip() == IpAddr::V4(Ipv4Addr::BROADCAST) {
@@ -576,11 +596,22 @@ fn run(wire: &Wire) {
             };
             for to in targets {
                 if let Err(e) = socket.send_to(&packet, to) {
-                    return Some(format!("{} to {to}: {e}", protocol.label()));
+                    error.get_or_insert(format!("{} to {to}: {e}", protocol.label()));
                 }
             }
         }
-        None
+        error
+    };
+    // Sequence numbers start at 1: Art-Net's 0 means none.
+    let next = |sequence: u8| sequence.wrapping_add(1).max(1);
+    // Tell receivers a source has stopped sending `frame`'s universes, as
+    // the standard asks: three packets, each with its own sequence number,
+    // since a receiver drops one that repeats the last.
+    let terminate = |frame: &Frame, sequence: &mut u8, broadcasts: &[Ipv4Addr]| {
+        for _ in 0..3 {
+            *sequence = next(*sequence);
+            send(frame, *sequence, true, broadcasts);
+        }
     };
     // When the next send is due: every `DMX_INTERVAL` whatever a send takes.
     let mut due = Instant::now();
@@ -595,12 +626,17 @@ fn run(wire: &Wire) {
             driver(wire);
         }
         let frame = held(&wire.shared).frame.clone();
-        // sACN universes no longer sent are let go of straight away.
-        if last.protocol == Some(Protocol::Sacn) && (frame.protocol != last.protocol || frame.host != last.host) {
-            send(&last, sequence, true, &broadcasts);
+        // sACN universes no longer sent are let go of straight away: all of
+        // them when the protocol or the host changes, else the ones the
+        // patch no longer has.
+        if last.protocol == Some(Protocol::Sacn) {
+            let moved = frame.protocol != last.protocol || frame.host != last.host;
+            let gone: BTreeMap<u16, [u8; 512]> = last.universes.iter().filter(|(u, _)| moved || !frame.universes.contains_key(u)).map(|(u, l)| (*u, *l)).collect();
+            if !gone.is_empty() {
+                terminate(&Frame { universes: gone, ..last.clone() }, &mut sequence, &broadcasts);
+            }
         }
-        // Sequence numbers start at 1: Art-Net's 0 means none.
-        sequence = sequence.wrapping_add(1).max(1);
+        sequence = next(sequence);
         let error = send(&frame, sequence, false, &broadcasts);
         held(&wire.shared).error = error;
         last = frame;
@@ -613,9 +649,7 @@ fn run(wire: &Wire) {
         }
     }
     if last.protocol == Some(Protocol::Sacn) {
-        for _ in 0..3 {
-            send(&last, sequence.wrapping_add(1).max(1), true, &broadcasts);
-        }
+        terminate(&last, &mut sequence, &broadcasts);
     }
 }
 
@@ -635,7 +669,7 @@ mod tests {
 
     #[test]
     fn sacn_says_who_this_console_is() {
-        let p = airsplice_dmx::sacn(&SACN_SOURCE, 1, 0, &[0; 512], false);
+        let p = airsplice_dmx::sacn(&sacn_source(*b"airsplice-light!"), 1, 0, &[0; 512], false);
         assert_eq!((&p[22..38], &p[44..62], p[108]), (&b"airsplice-light!"[..], &b"Airsplice Lighting"[..], 100));
     }
 
@@ -728,6 +762,125 @@ mod tests {
         }
         assert!(output.fixture_problems().values().any(|e| e.contains("stopped")), "{:?}", output.fixture_problems());
         assert_eq!(output.dmx_error(), None, "the DMX thread is not the one that died");
+        drop(output);
+    }
+
+    /// What a receiver heard: (is sACN, terminated, universe, sequence, cid).
+    type Heard = (bool, bool, u16, u8, [u8; 16]);
+
+    fn receiver() -> (UdpSocket, String) {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+        let host = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
+        (socket, host)
+    }
+
+    /// Everything that is waiting, and what arrives in the next moment.
+    fn heard(socket: &UdpSocket) -> Vec<Heard> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 700];
+        let until = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < until && let Ok((n, _)) = socket.recv_from(&mut buf) {
+            let p = &buf[..n];
+            if p.starts_with(b"Art-Net\0") {
+                out.push((false, false, u16::from_le_bytes([p[14], p[15]]) + 1, p[12], [0; 16]));
+            } else {
+                let mut cid = [0; 16];
+                cid.copy_from_slice(&p[22..38]);
+                out.push((true, p[112] & 0x40 != 0, u16::from_be_bytes([p[113], p[114]]), p[111], cid));
+            }
+        }
+        out
+    }
+
+    fn sacn_frame(universes: &[u16], host: &str) -> Frame {
+        Frame { universes: universes.iter().map(|u| (*u, [0u8; 512])).collect(), protocol: Some(Protocol::Sacn), host: host.into(), ..Frame::default() }
+    }
+
+    /// The terminate packets heard for `universe`, as their sequences.
+    fn terminates(heard: &[Heard], universe: u16) -> Vec<u8> {
+        heard.iter().filter(|h| h.0 && h.1 && h.2 == universe).map(|h| h.3).collect()
+    }
+
+    fn three_in_a_row(seqs: &[u8]) -> bool {
+        seqs.len() == 3 && seqs.windows(2).all(|w| w[1] == w[0].wrapping_add(1).max(1))
+    }
+
+    fn settle() {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    #[test]
+    fn sacn_is_terminated_three_times_each_with_its_own_sequence_at_shutdown() {
+        let (rx, host) = receiver();
+        let cid = *b"a test console!!";
+        let output = Output::start_as(cid);
+        output.set_frame(sacn_frame(&[1], &host));
+        settle();
+        drop(output);
+        let heard = heard(&rx);
+        assert!(heard.iter().any(|h| h.0 && !h.1 && h.2 == 1), "data was sent");
+        assert!(heard.iter().all(|h| h.4 == cid), "every packet is from this console's id");
+        let last_data = heard.iter().rev().find(|h| !h.1).unwrap().3;
+        let ended = terminates(&heard, 1);
+        assert!(three_in_a_row(&ended), "{ended:?}");
+        assert_eq!(ended[0], last_data.wrapping_add(1).max(1), "after the last data, not repeating it");
+    }
+
+    #[test]
+    fn a_universe_that_leaves_the_patch_is_terminated_and_the_rest_carry_on() {
+        let (rx, host) = receiver();
+        let output = Output::start();
+        output.set_frame(sacn_frame(&[1, 2], &host));
+        settle();
+        output.set_frame(sacn_frame(&[1], &host));
+        settle();
+        let heard = heard(&rx);
+        let ended = terminates(&heard, 2);
+        assert!(three_in_a_row(&ended), "{ended:?}");
+        assert!(terminates(&heard, 1).is_empty(), "universe 1 is still being sent");
+        let after = heard.iter().position(|h| h.1).unwrap();
+        assert!(heard[after..].iter().any(|h| !h.1 && h.2 == 1), "and goes on being sent");
+        assert!(heard[after + 3..].iter().all(|h| h.2 != 2), "nothing more for universe 2");
+        drop(output);
+    }
+
+    #[test]
+    fn changing_the_host_or_the_protocol_terminates_what_was_sent_to_the_old_one() {
+        let (old, old_host) = receiver();
+        let (new, new_host) = receiver();
+        let output = Output::start();
+        output.set_frame(sacn_frame(&[1], &old_host));
+        settle();
+        output.set_frame(sacn_frame(&[1], &new_host));
+        settle();
+        let (heard_old, heard_new) = (heard(&old), heard(&new));
+        assert!(three_in_a_row(&terminates(&heard_old, 1)), "{heard_old:?}");
+        assert!(terminates(&heard_new, 1).is_empty() && !heard_new.is_empty(), "the new host is sent data, not a terminate");
+        // To Art-Net: the sACN stream to the new host ends.
+        output.set_frame(Frame { protocol: Some(Protocol::ArtNet), ..sacn_frame(&[1], &new_host) });
+        settle();
+        let heard_new = heard(&new);
+        assert!(three_in_a_row(&terminates(&heard_new, 1)), "{heard_new:?}");
+        assert!(heard_new.iter().any(|h| !h.0), "and Art-Net follows");
+        drop(output);
+    }
+
+    #[test]
+    fn artnet_universes_past_its_15_bit_port_address_are_refused_not_aliased() {
+        assert_eq!(destination(Protocol::ArtNet, "", 32768).map(|d| d.1), Ok(32767));
+        assert!(destination(Protocol::ArtNet, "", 32769).unwrap_err().contains("1 to 32768"));
+        assert!(destination(Protocol::ArtNet, "", 0).is_err());
+        assert_eq!(destination(Protocol::Sacn, "", 63999).map(|d| d.1), Ok(63999));
+        assert!(destination(Protocol::Sacn, "", 64000).is_err());
+        // One bad universe is said so, and the others are still sent.
+        let (rx, host) = receiver();
+        let output = Output::start();
+        output.set_frame(Frame { protocol: Some(Protocol::ArtNet), ..sacn_frame(&[1, 32769], &host) });
+        settle();
+        let heard = heard(&rx);
+        assert!(heard.iter().all(|h| !h.0 && h.2 == 1) && !heard.is_empty(), "{heard:?}");
+        assert!(output.dmx_error().is_some_and(|e| e.contains("32769")), "{:?}", output.dmx_error());
         drop(output);
     }
 }
