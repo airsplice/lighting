@@ -90,8 +90,52 @@ fn to_plain<T: serde::Serialize>(t: &T) -> Result<serde_norway::Value> {
             v => v,
         }
     }
-    let text = serde_json::to_string(t)?;
-    Ok(numbered(serde_norway::from_str(&text)?))
+    // One copy at a time: a big show's text and its values are each
+    // tens of megabytes.
+    let parsed: serde_norway::Value = {
+        let text = serde_json::to_string(t)?;
+        serde_norway::from_str(&text)?
+    };
+    Ok(numbered(parsed))
+}
+
+/// The show's section as it is written: its version, then the show as
+/// `to_plain` has it. The cues, which are nearly all of a big show, are
+/// made plain and written one at a time, so a save never holds the whole
+/// show a second and a third time over (a day's show of 4 MB on disk was
+/// over 200 MB that way).
+struct Section<'a>(&'a Show);
+
+impl serde::Serialize for Section<'_> {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeMap};
+        let show = self.0;
+        let rest = Show { output: show.output.clone(), patch: show.patch.clone(), cues: Vec::new(), types: show.types.clone(), other: show.other.clone(), revision: show.revision };
+        let serde_norway::Value::Mapping(rest) = to_plain(&rest).map_err(S::Error::custom)? else { return Err(S::Error::custom("the show is not a mapping")) };
+        let mut map = ser.serialize_map(None)?;
+        map.serialize_entry("version", &SECTION_VERSION)?;
+        for (key, value) in &rest {
+            match key.as_str() {
+                Some("version") => {}
+                Some("cues") => map.serialize_entry(key, &Cues(&show.cues))?,
+                _ => map.serialize_entry(key, value)?,
+            }
+        }
+        map.end()
+    }
+}
+
+struct Cues<'a>(&'a [super::Cue]);
+
+impl serde::Serialize for Cues<'_> {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeSeq};
+        let mut seq = ser.serialize_seq(Some(self.0.len()))?;
+        for cue in self.0 {
+            seq.serialize_element(&to_plain(cue).map_err(S::Error::custom)?)?;
+        }
+        seq.end()
+    }
 }
 
 fn from_plain<T: serde::de::DeserializeOwned>(section: Mapping) -> Result<T> {
@@ -103,9 +147,9 @@ impl Show {
     /// Read the show: the `lighting` section of an `.airsplice` file.
     pub fn load(path: &Path) -> Result<Show> {
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let doc = airsplice_file::Document::read(path).with_context(|| name.clone())?;
-        let mut section = match doc.other.get(SECTION) {
-            Some(serde_norway::Value::Mapping(map)) => map.clone(),
+        // Only this section is read: see `airsplice_file::read_section`.
+        let mut section = match airsplice_file::read_section(path, SECTION).with_context(|| name.clone())? {
+            Some(serde_norway::Value::Mapping(map)) => map,
             Some(serde_norway::Value::Null) => Mapping::new(),
             Some(_) => bail!("{name}: {SECTION}: expected a mapping"),
             None => bail!("{name} has no lighting show in it"),
@@ -155,21 +199,16 @@ impl Show {
         Ok(())
     }
 
-    /// Read, replace this section and write, holding `lock` (from before
-    /// the read): another tool saving at the same moment waits, and then
-    /// reads what this one wrote.
+    /// Replace this section of the file and write it, holding `lock`
+    /// (from before the file is read): another tool saving at the same
+    /// moment waits, and then reads what this one wrote. The other
+    /// sections are carried over as the text they are, and what the file
+    /// had of this show is not read at all.
     fn write_locked(&self, path: &Path, name: &str, _lock: airsplice_file::Lock) -> Result<()> {
-        let mut doc = match airsplice_file::Document::read(path) {
-            Ok(doc) => doc,
-            Err(airsplice_file::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => airsplice_file::Document::default(),
-            Err(e) => bail!("{name} is not readable as an airsplice file ({e}), so it was left alone"),
-        };
-        let serde_norway::Value::Mapping(section) = to_plain(self).with_context(|| name.to_string())? else {
-            bail!("{name}: the show is not a mapping");
-        };
-        doc.other.insert(SECTION.into(), airsplice_file::with_section_version(SECTION_VERSION, section).into());
-        doc.write(path).with_context(|| name.to_string())?;
-        Ok(())
+        airsplice_file::write_section(path, SECTION, &Section(self)).map_err(|e| match e {
+            airsplice_file::Error::Io(_) | airsplice_file::Error::Busy => anyhow::Error::new(e).context(name.to_string()),
+            e => anyhow::anyhow!("{name} is not readable as an airsplice file ({e}), so it was left alone"),
+        })
     }
 }
 
@@ -223,8 +262,9 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("color_time: 4") && text.contains("palettes:"), "what this version does not know stays:\n{text}");
         assert_eq!(Show::load(&path).unwrap().cues[0].label, "Open");
-        // Both sections carry their versions.
-        assert!(text.contains("player:\n  version: 1\n") && text.contains("lighting:\n  version: 1\n"), "{text}");
+        // This section carries its version; the player's is as it was
+        // written, to the letter.
+        assert!(text.contains("player:\n  playlist:\n    entries:\n    - intro.mp4\n") && text.contains("lighting:\n  version: 1\n"), "{text}");
         // A show from a newer version is refused, not misread.
         std::fs::write(&path, "version: 1\nlighting:\n  version: 2\n  cues: something new\n").unwrap();
         assert_eq!(
@@ -280,5 +320,24 @@ mod tests {
         let order: Vec<_> = after.other.keys().filter_map(|k| k.as_str()).collect();
         assert_eq!(order, ["graphics", "lighting", "display"], "in their places");
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod piecewise {
+    use super::*;
+
+    #[test]
+    fn a_show_written_a_cue_at_a_time_is_the_show_written_whole() {
+        let mut shows = vec![Show::default(), Show::demo()];
+        let mut odd = Show::demo();
+        odd.other.insert("version".into(), 7.into());
+        odd.other.insert("later".into(), "kept".into());
+        shows.push(odd);
+        for show in shows {
+            let serde_norway::Value::Mapping(whole) = to_plain(&show).unwrap() else { panic!("a mapping") };
+            let whole = serde_norway::to_string(&airsplice_file::with_section_version(SECTION_VERSION, whole)).unwrap();
+            assert_eq!(serde_norway::to_string(&Section(&show)).unwrap(), whole);
+        }
     }
 }
