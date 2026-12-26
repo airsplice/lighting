@@ -247,12 +247,19 @@ impl Library {
     /// Convert a GDTF file and keep it: its key, and what of it could not
     /// be used.
     pub fn import_gdtf(&mut self, path: &Path) -> Result<(String, Vec<String>), String> {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("fixture.gdtf");
-        let (t, dropped) = gdtf::convert(name, &bytes)?;
+        let (t, dropped) = Self::read_gdtf(path)?;
         let key = t.key.clone();
         self.save(t)?;
         Ok((key, dropped))
+    }
+
+    /// Read and convert a GDTF file, without keeping it: the slow part of
+    /// an import (it inflates the archive and parses its XML), which needs
+    /// no library and so can run off the UI thread. `keep_gdtf` keeps it.
+    pub fn read_gdtf(path: &Path) -> Result<(FixtureType, Vec<String>), String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("fixture.gdtf");
+        gdtf::convert(name, &bytes)
     }
 
     /// A key for a new type made here, not used by any other.

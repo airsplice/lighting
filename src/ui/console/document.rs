@@ -3,6 +3,8 @@
 //! (the working show), so nothing is lost on quitting.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,9 +28,99 @@ impl Default for Working {
     }
 }
 
+/// What waits to be written to the working show's file, and whether a write
+/// is under way.
+#[derive(Default)]
+struct Slot {
+    /// The newest only: a copy not written before a newer came is not
+    /// worth writing.
+    pending: Option<Working>,
+    writing: bool,
+    stop: bool,
+    /// How many writes were made.
+    written: usize,
+}
+
+/// The writer of the working show's file: a thread that takes the newest
+/// show handed to it and writes it, so an edit (or each update of a drag in
+/// blind) never waits for pretty-printing a big show and a rename.
+pub struct Writes(Mutex<Slot>, Condvar);
+
+impl Writes {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Nothing is waiting and nothing is being written.
+    pub fn idle(&self) -> bool {
+        let slot = self.slot();
+        slot.pending.is_none() && !slot.writing
+    }
+
+    /// Wait, up to `limit`, until everything handed over is written.
+    fn flush(&self, limit: Duration) {
+        let until = Instant::now() + limit;
+        let mut slot = self.slot();
+        while slot.pending.is_some() || slot.writing {
+            let Some(left) = until.checked_duration_since(Instant::now()) else { return };
+            slot = self.1.wait_timeout(slot, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+
+    fn run(&self, store: &Path) {
+        loop {
+            let mut slot = self.slot();
+            while slot.pending.is_none() {
+                if slot.stop {
+                    return;
+                }
+                slot = self.1.wait(slot).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            let working = slot.pending.take().expect("checked above");
+            slot.writing = true;
+            drop(slot);
+            write(store, &working);
+            let mut slot = self.slot();
+            (slot.writing, slot.written) = (false, slot.written + 1);
+            drop(slot);
+            self.1.notify_all();
+        }
+    }
+}
+
+fn write(store: &Path, working: &Working) {
+    let saved = serde_json::to_vec_pretty(working).map_err(anyhow::Error::from).and_then(|bytes| {
+        if let Some(dir) = store.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = store.with_extension("tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, store)?;
+        Ok(())
+    });
+    if let Err(e) = saved {
+        log::warn!("could not keep the working show at {}: {e}", store.display());
+    }
+}
+
+/// How long dropping a document waits for the last write.
+const FLUSH: Duration = Duration::from_secs(10);
+
+impl Drop for Document {
+    /// What was last handed to `keep` is written before the document goes.
+    fn drop(&mut self) {
+        if let Some((writes, thread)) = self.writes.take() {
+            writes.slot().stop = true;
+            writes.1.notify_all();
+            let _ = thread.join();
+        }
+    }
+}
+
 pub struct Document {
-    /// Where the working show is kept; none in tests that keep nothing.
-    store: Option<PathBuf>,
+    /// The thread that keeps the working show, and what is handed to it;
+    /// none in tests that keep nothing.
+    writes: Option<(Arc<Writes>, std::thread::JoinHandle<()>)>,
     /// The show file last opened or saved.
     pub file: Option<PathBuf>,
     /// Changed since last saved to its file.
@@ -74,24 +166,35 @@ impl Document {
                 working = Working::default();
             }
         }
-        (Document { store, file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, replaced: 0, problem }, working.show)
+        let writes = store.map(|store| {
+            let writes = Arc::new(Writes(Mutex::default(), Condvar::new()));
+            let theirs = writes.clone();
+            let thread = std::thread::Builder::new().name("working-show".into()).spawn(move || theirs.run(&store)).expect("spawn the working show's writer");
+            (writes, thread)
+        });
+        (Document { writes, file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, replaced: 0, problem }, working.show)
     }
 
-    /// Keep `show` as the working show, atomically.
+    /// Keep `show` as the working show, atomically, on the writer's
+    /// thread: this only copies the show. A copy still waiting when a newer
+    /// comes is not written, only the newest is; dropping the document, or
+    /// `flush`, waits for the last.
     pub fn keep(&self, show: &Show) {
-        let Some(store) = &self.store else { return };
+        let Some((writes, _)) = &self.writes else { return };
         let working = Working { file: self.file.clone(), show: show.clone(), dirty: self.dirty };
-        let saved = serde_json::to_vec_pretty(&working).map_err(anyhow::Error::from).and_then(|bytes| {
-            if let Some(dir) = store.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = store.with_extension("tmp");
-            std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, store)?;
-            Ok(())
-        });
-        if let Err(e) = saved {
-            log::warn!("could not keep the working show at {}: {e}", store.display());
+        writes.slot().pending = Some(working);
+        writes.1.notify_all();
+    }
+
+    /// What the writer is doing, to wait for it at quit.
+    pub fn writes(&self) -> Option<Arc<Writes>> {
+        self.writes.as_ref().map(|(w, _)| w.clone())
+    }
+
+    /// Wait until what was handed to `keep` is written.
+    pub fn flush(&self) {
+        if let Some((writes, _)) = &self.writes {
+            writes.flush(FLUSH);
         }
     }
 
@@ -141,6 +244,7 @@ mod tests {
         doc.file = Some(dir.join("Hamlet.airsplice"));
         doc.dirty = false;
         doc.keep(&Show::demo());
+        doc.flush();
         let (again, show) = Document::open(Some(store.clone()));
         assert_eq!((show, again.file.clone(), again.dirty, again.name()), (Show::demo(), Some(dir.join("Hamlet.airsplice")), false, "Hamlet".into()));
         // A working show from before saving was tracked counts as unsaved.
@@ -171,6 +275,31 @@ mod tests {
         assert_eq!(Document::file_for(Path::new("/s/Lear")), PathBuf::from("/s/Lear.airsplice"));
         assert_eq!(Document::file_for(Path::new("/s/Lear.v2")), PathBuf::from("/s/Lear.v2.airsplice"));
         assert_eq!(Document::file_for(Path::new("/s/Lear.AIRSPLICE")), PathBuf::from("/s/Lear.AIRSPLICE"));
-        assert_eq!(Document { store: None, file: None, dirty: false, dialog_open: false, edits: 0, replaced: 0, problem: None }.name(), "Untitled show");
+        assert_eq!(Document { writes: None, file: None, dirty: false, dialog_open: false, edits: 0, replaced: 0, problem: None }.name(), "Untitled show");
+    }
+
+    #[test]
+    fn edits_are_handed_over_without_waiting_and_only_the_newest_is_written_and_the_last_always_is() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-keep-{}", std::process::id()));
+        let store = dir.join("working.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (doc, _) = Document::open(Some(store.clone()));
+        let mut show = Show::demo();
+        // A thousand edits in a row, as a drag in blind makes.
+        let began = Instant::now();
+        for i in 0..1000 {
+            show.cues[0].fade = i as f64;
+            doc.keep(&show);
+        }
+        let handing_over = began.elapsed();
+        let writes = doc.writes().unwrap();
+        drop(doc);
+        assert!(writes.idle(), "dropping the document waited for the last write");
+        assert!(writes.slot().written < 1000, "coalesced: {} writes", writes.slot().written);
+        let (_, kept) = Document::open(Some(store));
+        assert_eq!(kept.cues[0].fade, 999.0, "the last state is what is on disk");
+        // Handing over is a clone, not a pretty-printed write each time.
+        assert!(handing_over < Duration::from_secs(5), "{handing_over:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

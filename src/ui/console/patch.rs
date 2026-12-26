@@ -168,6 +168,10 @@ pub fn fixtures_dir(store: Option<&Path>) -> Option<PathBuf> {
     Some(store?.parent()?.join("fixtures"))
 }
 
+/// GDTF files read and converted: each with what it came from, and the type
+/// and what could not be kept, or why it could not be read.
+type Converted = Vec<(PathBuf, Result<(FixtureType, Vec<String>), String>)>;
+
 impl Console {
     pub(super) fn new_library(store: Option<&Path>) -> Library {
         Library::new(fixtures_dir(store))
@@ -288,17 +292,29 @@ impl Console {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import".into()) });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update(cx, |this, cx| this.import_gdtf_files(&paths, cx));
+                // Reading and converting the files is the slow part, and
+                // is done off the UI thread; only keeping them is not.
+                let converted = cx.background_executor().spawn(async move { Self::read_gdtf_files(&paths) }).await;
+                let _ = this.update(cx, |this, cx| this.keep_gdtf_files(converted, cx));
             }
         })
         .detach();
     }
 
-    pub(in crate::ui) fn import_gdtf_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    fn read_gdtf_files(paths: &[PathBuf]) -> Converted {
+        paths.iter().map(|p| (p.clone(), Library::read_gdtf(p))).collect()
+    }
+
+    fn keep_gdtf_files(&mut self, converted: Converted, cx: &mut Context<Self>) {
         let mut problems = Vec::new();
         let mut last = None;
-        for p in paths {
-            match self.library.import_gdtf(p) {
+        for (p, result) in converted {
+            let key = result.and_then(|(t, dropped)| {
+                let key = t.key.clone();
+                self.library.save(t)?;
+                Ok((key, dropped))
+            });
+            match key {
                 Ok((key, dropped)) => {
                     problems.extend(dropped);
                     last = Some(key);

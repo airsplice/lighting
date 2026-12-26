@@ -209,9 +209,11 @@ impl Console {
         cx.on_app_quit(|this, cx| {
             this.keep_stage(true);
             // A save under way gets what time the app allows to finish.
-            let (busy, executor) = (this.saves.busy.clone(), cx.background_executor().clone());
+            // So does the working show's writer: an edit just before
+            // quitting is on disk before the process ends.
+            let (busy, writes, executor) = (this.saves.busy.clone(), this.doc.writes(), cx.background_executor().clone());
             async move {
-                while busy.load(std::sync::atomic::Ordering::Acquire) {
+                while busy.load(std::sync::atomic::Ordering::Acquire) || writes.as_ref().is_some_and(|w| !w.idle()) {
                     executor.timer(std::time::Duration::from_millis(5)).await;
                 }
             }
