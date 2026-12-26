@@ -54,10 +54,12 @@ dependencies = [
 [[package]]
 name = "airsplice-dmx"
 version = "0.1.0"
+source = "git+https://github.com/airsplice/common?tag=v0.1.0#500c25ff40eb5ccd12ec1dc4ec6ac87f5088177a"
 
 [[package]]
 name = "airsplice-file"
 version = "0.1.0"
+source = "git+https://github.com/airsplice/common?tag=v0.1.0#500c25ff40eb5ccd12ec1dc4ec6ac87f5088177a"
 dependencies = [
  "airsplice-memory",
  "serde",
@@ -67,6 +69,7 @@ dependencies = [
 [[package]]
 name = "airsplice-fixture"
 version = "0.1.0"
+source = "git+https://github.com/airsplice/common?tag=v0.1.0#500c25ff40eb5ccd12ec1dc4ec6ac87f5088177a"
 dependencies = [
  "miniz_oxide 0.8.9",
  "roxmltree",
@@ -107,10 +110,12 @@ dependencies = [
 [[package]]
 name = "airsplice-memory"
 version = "0.1.0"
+source = "git+https://github.com/airsplice/common?tag=v0.1.0#500c25ff40eb5ccd12ec1dc4ec6ac87f5088177a"
 
 [[package]]
 name = "airsplice-midi"
 version = "0.1.0"
+source = "git+https://github.com/airsplice/common?tag=v0.1.0#500c25ff40eb5ccd12ec1dc4ec6ac87f5088177a"
 dependencies = [
  "alsa",
  "core-foundation-sys",
@@ -122,6 +127,7 @@ dependencies = [
 [[package]]
 name = "airsplice-remote"
 version = "0.1.0"
+source = "git+https://github.com/airsplice/common?tag=v0.1.0#500c25ff40eb5ccd12ec1dc4ec6ac87f5088177a"
 dependencies = [
  "rosc",
 ]
@@ -129,6 +135,7 @@ dependencies = [
 [[package]]
 name = "airsplice-ui"
 version = "0.1.0"
+source = "git+https://github.com/airsplice/common?tag=v0.1.0#500c25ff40eb5ccd12ec1dc4ec6ac87f5088177a"
 dependencies = [
  "anyhow",
  "gpui",
@@ -7343,6 +7350,7 @@ dependencies = [
 [[package]]
 name = "xattr"
 version = "0.2.3"
+source = "git+https://github.com/airsplice/common?tag=v0.1.0#500c25ff40eb5ccd12ec1dc4ec6ac87f5088177a"
 dependencies = [
  "libc",
 ]
