@@ -145,6 +145,26 @@ fn editing_a_patched_library_type_moves_its_fixtures_onto_the_copy(cx: &mut gpui
     assert_eq!(view.read_with(cx, |c, _| c.show.cues[0].moves[&11][&Param::RED]), 1.0);
 }
 
+#[gpui::test]
+fn removing_a_control_from_a_patched_type_leaves_cue_values_where_they_are(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    cx.simulate_keystrokes("secondary-2");
+    let before = view.read_with(cx, |c, _| c.show.cues.iter().map(|q| q.moves.get(&11).cloned()).collect::<Vec<_>>());
+    assert!(before.iter().flatten().any(|m| m.len() > 1), "the washes have several values in a cue: {before:?}");
+    click(cx, "patch-type 11", Modifiers::none());
+    let first = view.read_with(cx, |c, _| c.editor.as_ref().unwrap().t.modes[0].controls[0].name.clone());
+    view.update(cx, |c, cx| c.editor_remove_control(0, cx));
+    click(cx, "editor-save", Modifiers::none());
+    let (after, controls) = view.read_with(cx, |c, _| {
+        let f = c.show.patch.iter().find(|f| f.channel == 11).unwrap();
+        let names: Vec<String> = c.show.types.iter().find(|t| t.key == f.type_key).unwrap().mode(&f.mode).unwrap().controls.iter().map(|c| c.name.clone()).collect();
+        (c.show.cues.iter().map(|q| q.moves.get(&11).cloned()).collect::<Vec<_>>(), names)
+    });
+    assert!(!controls.contains(&first), "{first} is gone from the type: {controls:?}");
+    assert_eq!(after, before, "no value moved to another control");
+}
+
 #[test]
 fn midi_and_color_filter_fixtures() {
     use airsplice_fixture::{Control, FixtureType, Midi, Mode};
