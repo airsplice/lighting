@@ -2,12 +2,12 @@
 
 ## Building
 
-airsplice-lighting needs the player repository checked out beside it,
-as `player`: the `.airsplice` file format's crate lives there, at
-`../player/crates/file`.
+The `.airsplice` file format and the fixture types are crates of
+[airsplice-common](https://github.com/airsplice/common), which Cargo fetches by the tag in `Cargo.toml`.
+Nothing needs checking out beside this repository. That repository's
+README says how to change a crate there and this tool together.
 
 ```sh
-git clone git@github.com:airsplice/player.git
 git clone git@github.com:airsplice/lighting.git
 cd lighting
 cargo run --release
@@ -44,21 +44,15 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-A change to airsplice-player's `crates/file` also needs that repository's
+A change to one of airsplice-common's crates also needs that repository's
 gates.
 
 ## The Open Fixture Library
 
-```sh
-cargo run -p airsplice-fixture --example ofl            # download and convert
-cargo run -p airsplice-fixture --example ofl -- --from download.ofl
-```
-
-downloads the Open Fixture Library (or reads a downloaded bundle) and
-converts it into `crates/fixture/library/ofl.json.z`, the fixture types
-the console ships with; it reports any mode it could not convert. The
-same download always gives the same file. OFL's own JSON can change
-without notice, so it is converted here and never read live.
+The fixture types the console ships with are converted from the Open
+Fixture Library in [airsplice-common](https://github.com/airsplice/common), by its `airsplice-fixture`
+crate; its README says how. OFL's own JSON can change without notice, so
+it is converted there and never read live.
 
 ## Releases
 

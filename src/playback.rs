@@ -235,7 +235,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::output::packets::osc_message;
+    use airsplice_remote::osc::message as osc_message;
     use crate::output::{DMX_INTERVAL, Output};
     use crate::show::tests::add;
     use crate::show::{Cue, Param};
@@ -416,7 +416,7 @@ mod tests {
         playback.listen(Some(listener.commands()));
         let remote = UdpSocket::bind("127.0.0.1:0").unwrap();
         for address in ["/airsplice/lighting/go", "/airsplice/lighting/go/9", "/airsplice/lighting/master"] {
-            let args: &[_] = if address.ends_with("master") { &[crate::output::packets::OscArg::Float(0.5)] } else { &[] };
+            let args: &[_] = if address.ends_with("master") { &[airsplice_remote::osc::OscType::Float(0.5)] } else { &[] };
             remote.send_to(&osc_message(address, args), ("127.0.0.1", listener.port)).unwrap();
         }
         // Stepped as the DMX thread does, until all three have been heard.

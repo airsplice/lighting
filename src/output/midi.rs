@@ -1,51 +1,29 @@
-//! MIDI out for MIDI Show Control: a virtual MIDI source that other apps on
-//! this computer (airsplice-player, show control software) see as an
-//! input, as they would a desk's MIDI interface.
+//! MIDI out, through airsplice-midi: MIDI Show Control from a virtual
+//! source that other apps on this computer (airsplice-player, show control
+//! software) see as an input, as they would a desk's MIDI interface; and
+//! short messages to MIDI fixtures and controllers on outputs chosen by
+//! name.
 
-/// The MIDI input other apps see.
+use airsplice_midi::{Names, Output, VirtualSource};
+
+/// The MIDI input other apps see, and the name we show other MIDI
+/// software.
 pub const PORT_NAME: &str = "Airsplice Lighting";
 
-#[cfg(target_os = "macos")]
-pub struct Out {
-    _client: coremidi::Client,
-    source: coremidi::VirtualSource,
+/// Our client, and the port MIDI fixtures' messages come from.
+const NAMES: Names = Names { client: PORT_NAME, port: "Fixtures" };
+
+/// The virtual source MIDI Show Control goes out from (macOS only).
+pub fn open() -> Result<VirtualSource, String> {
+    VirtualSource::open(PORT_NAME)
 }
 
-#[cfg(target_os = "macos")]
-impl Out {
-    pub fn open() -> Result<Self, String> {
-        let client = coremidi::Client::new(PORT_NAME).map_err(|s| format!("CoreMIDI error {s}"))?;
-        let source = client.virtual_source(PORT_NAME).map_err(|s| format!("CoreMIDI error {s}"))?;
-        Ok(Out { _client: client, source })
-    }
-
-    pub fn send(&mut self, message: &[u8]) -> Result<(), String> {
-        self.source.received(&coremidi::PacketBuffer::new(0, message)).map_err(|s| format!("CoreMIDI error {s}"))
-    }
+/// The MIDI outputs the OS has, by name, sorted.
+pub fn outputs() -> Vec<String> {
+    airsplice_midi::outputs(NAMES)
 }
 
-#[cfg(not(target_os = "macos"))]
-pub struct Out;
-
-#[cfg(not(target_os = "macos"))]
-impl Out {
-    pub fn open() -> Result<Self, String> {
-        Err("MIDI out needs macOS for now".into())
-    }
-
-    pub fn send(&mut self, _: &[u8]) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The DMX thread sends a follow's MIDI Show Control.
-    #[test]
-    fn out_is_send() {
-        fn send<T: Send>() {}
-        send::<Out>();
-    }
+/// Connect to the output called `name`.
+pub fn open_output(name: &str) -> Result<Output, String> {
+    Output::open(NAMES, name)
 }

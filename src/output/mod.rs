@@ -14,8 +14,6 @@
 
 pub mod hue;
 pub mod midi;
-pub mod midi_out;
-pub mod packets;
 pub mod serial;
 pub mod usb;
 
@@ -25,7 +23,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use airsplice_remote::{msc, osc};
+
 use crate::show::{OutputSettings, Protocol};
+
+/// Who this console says it is in the sACN packets it sends: its component
+/// id, its name and sACN's default priority.
+pub const SACN_SOURCE: airsplice_dmx::SacnSource = airsplice_dmx::SacnSource { cid: *b"airsplice-light!", name: "Airsplice Lighting", priority: 100 };
 
 /// How often DMX is sent: under Art-Net's limit of 44 a second.
 pub const DMX_INTERVAL: Duration = Duration::from_millis(25);
@@ -49,8 +53,8 @@ pub struct Frame {
 /// each network's own broadcast address) or multicast.
 pub fn destination(protocol: Protocol, host: &str, universe: u16) -> Result<(SocketAddr, u16), String> {
     let (default_ip, port, number): (IpAddr, u16, u16) = match protocol {
-        Protocol::ArtNet => (Ipv4Addr::BROADCAST.into(), packets::ARTNET_PORT, universe - 1),
-        Protocol::Sacn => (packets::sacn_group(universe).into(), packets::SACN_PORT, universe),
+        Protocol::ArtNet => (Ipv4Addr::BROADCAST.into(), airsplice_dmx::ARTNET_PORT, universe - 1),
+        Protocol::Sacn => (airsplice_dmx::sacn_group(universe).into(), airsplice_dmx::SACN_PORT, universe),
         Protocol::UsbPro | Protocol::OpenDmx => return Err("a USB interface, not the network".into()),
     };
     let host = host.trim();
@@ -80,7 +84,7 @@ const RETRY: Duration = Duration::from_secs(2);
 struct Fixtures {
     osc: HashMap<(String, u16, String), f32>,
     midi: HashMap<(String, u8, u8), Vec<u8>>,
-    ports: HashMap<String, Result<midi_out::MidiOut, (String, Instant)>>,
+    ports: HashMap<String, Result<airsplice_midi::Output, (String, Instant)>>,
     /// Why an OSC destination or MIDI output is not being reached, by name.
     problems: BTreeMap<String, String>,
 }
@@ -124,7 +128,7 @@ pub struct Wire {
     shared: Mutex<Shared>,
     stop: AtomicBool,
     socket: Option<UdpSocket>,
-    midi: Mutex<Result<midi::Out, String>>,
+    midi: Mutex<Result<airsplice_midi::VirtualSource, String>>,
     /// The USB interface sending, and which it is.
     usb: Mutex<Option<((usb::Kind, String), usb::Interface)>>,
     fixtures: Mutex<Fixtures>,
@@ -157,7 +161,7 @@ impl Output {
         if let Some(s) = &socket {
             let _ = s.set_broadcast(true);
         }
-        let wire = Arc::new(Wire { socket, midi: Mutex::new(midi::Out::open()), beside: true, ..Wire::bare() });
+        let wire = Arc::new(Wire { socket, midi: Mutex::new(midi::open()), beside: true, ..Wire::bare() });
         let theirs = wire.clone();
         // With no socket too: a USB interface is still given its levels.
         let thread = std::thread::Builder::new().name("dmx-out".into()).spawn(move || run(&theirs)).expect("spawn the DMX thread");
@@ -285,7 +289,7 @@ impl Wire {
             let to = format!("{host}:{port}");
             let sent = self.socket.as_ref().ok_or_else(|| "no network socket".to_string()).and_then(|s| {
                 let addr = to.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)).ok_or_else(|| format!("{host} not found"))?;
-                s.send_to(&packets::osc_message(path, &[packets::OscArg::Float(*v)]), addr).map(|_| ()).map_err(|e| e.to_string())
+                s.send_to(&osc::message(path, &[osc::OscType::Float(*v)]), addr).map(|_| ()).map_err(|e| e.to_string())
             });
             match sent {
                 Ok(()) => {
@@ -306,7 +310,7 @@ impl Wire {
             }
             let retry = matches!(f.ports.get(port), Some(Err((_, at))) if at.elapsed() >= RETRY);
             if retry || !f.ports.contains_key(port) {
-                f.ports.insert(port.clone(), midi_out::MidiOut::open(port).map_err(|e| (e, Instant::now())));
+                f.ports.insert(port.clone(), midi::open_output(port).map_err(|e| (e, Instant::now())));
             }
             let sent = match f.ports.get_mut(port) {
                 Some(Ok(out)) => out.send(bytes),
@@ -418,18 +422,18 @@ impl Wire {
 
     /// Send a cue's OSC text; what was sent, for the status bar.
     pub fn send_osc(&self, settings: &OutputSettings, text: &str) -> Result<String, String> {
-        let messages = packets::parse_osc(text)?;
+        let messages = osc::parse_text(text)?;
         let socket = self.socket.as_ref().ok_or("no network socket")?;
         let to = format!("{}:{}", settings.osc_host.trim(), settings.osc_port);
         for (address, args) in &messages {
-            socket.send_to(&packets::osc_message(address, args), &to).map_err(|e| format!("OSC to {to}: {e}"))?;
+            socket.send_to(&osc::message(address, args), &to).map_err(|e| format!("OSC to {to}: {e}"))?;
         }
         Ok(messages.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>().join(", "))
     }
 
     /// Send a cue's MIDI Show Control text.
     pub fn send_msc(&self, settings: &OutputSettings, text: &str) -> Result<String, String> {
-        let message = packets::parse_msc(text, settings.msc_device, settings.msc_format.byte())?;
+        let message = msc::parse(text, settings.msc_device, settings.msc_format.byte())?;
         let mut midi = self.midi.lock().unwrap();
         midi.as_mut().map_err(|e| e.clone())?.send(&message)?;
         Ok(text.trim().to_uppercase())
@@ -521,8 +525,8 @@ fn run(wire: &Wire) {
                 Err(e) => return Some(e),
             };
             let packet = match protocol {
-                Protocol::Sacn => packets::sacn(number, sequence, slots, terminated),
-                _ => packets::artnet(number, sequence, slots),
+                Protocol::Sacn => airsplice_dmx::sacn(&SACN_SOURCE, number, sequence, slots, terminated),
+                _ => airsplice_dmx::artnet(number, sequence, slots),
             };
             let targets: Vec<SocketAddr> = if to.ip() == IpAddr::V4(Ipv4Addr::BROADCAST) {
                 broadcasts.iter().map(|ip| SocketAddr::new((*ip).into(), to.port())).collect()
@@ -588,6 +592,12 @@ mod tests {
     }
 
     #[test]
+    fn sacn_says_who_this_console_is() {
+        let p = airsplice_dmx::sacn(&SACN_SOURCE, 1, 0, &[0; 512], false);
+        assert_eq!((&p[22..38], &p[44..62], p[108]), (&b"airsplice-light!"[..], &b"Airsplice Lighting"[..], 100));
+    }
+
+    #[test]
     fn broadcast_goes_to_each_network() {
         let all = broadcast_addresses();
         assert!(!all.is_empty());
@@ -625,7 +635,7 @@ mod tests {
         assert_eq!(output.send_osc(&settings, "/airsplice/clip/2; /b 1"), Ok("/airsplice/clip/2, /b".into()));
         let mut buf = [0u8; 64];
         let (n, _) = receiver.recv_from(&mut buf).unwrap();
-        assert_eq!(&buf[..n], packets::osc_message("/airsplice/clip/2", &[]).as_slice());
+        assert_eq!(&buf[..n], osc::message("/airsplice/clip/2", &[]).as_slice());
         assert!(output.send_osc(&settings, "nope").is_err());
     }
 
@@ -639,7 +649,7 @@ mod tests {
         output.send_fixtures(&osc, &[]);
         let mut buf = [0u8; 64];
         let (n, _) = receiver.recv_from(&mut buf).unwrap();
-        assert_eq!(&buf[..n], packets::osc_message("/haze", &[packets::OscArg::Float(0.5)]).as_slice());
+        assert_eq!(&buf[..n], osc::message("/haze", &[osc::OscType::Float(0.5)]).as_slice());
         // The same value again: nothing sent.
         output.send_fixtures(&osc, &[]);
         assert!(receiver.recv_from(&mut buf).is_err());

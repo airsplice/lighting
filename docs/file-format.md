@@ -1,7 +1,7 @@
 # File format
 
 Shows are saved in `.airsplice` files: the versioned YAML documents
-Airsplice tools share, described in airsplice-player's
+Airsplice tools share, described in airsplice-common's
 `crates/file/README.md`. The show is the `lighting` section. One file can
 hold the whole show: airsplice-player's playlist (`player`),
 airsplice-graphics' project (`graphics`) and airsplice-display's monitors
@@ -108,7 +108,7 @@ cues before it. A fixture with colors and no dimmer of its own also has an
 ### `types`
 
 The fixture types the patch uses, written out so the show opens without
-the library it was made with. They are `crates/fixture`'s types:
+the library it was made with. They are airsplice-fixture's types (airsplice-common's `crates/fixture`):
 
 | Key | Meaning |
 |---|---|

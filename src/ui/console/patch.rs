@@ -256,7 +256,7 @@ impl Console {
     pub(in crate::ui) fn refresh_ports(&mut self, cx: &mut Context<Self>) {
         if !self.output.is_silent() {
             self.serial_ports = crate::output::serial::ports();
-            self.midi_ports = crate::output::midi_out::outputs();
+            self.midi_ports = crate::output::midi::outputs();
             self.output.look_for_hue_lights();
         }
         cx.notify();
