@@ -91,7 +91,7 @@ looks.
 | Module | Holds |
 |---|---|
 | `mod.rs` | `Output`: the DMX thread, destinations (broadcast, multicast, one host), the USB interface, OSC and MIDI fixtures, cues' OSC and MSC |
-| `packets` | Art-Net, sACN, OSC and MSC packets, and parsing a cue's OSC and MSC text |
+| `packets` | OSC and MSC packets, and parsing a cue's OSC and MSC text. Art-Net and sACN packets come from `airsplice-dmx` (`common/crates/dmx`) |
 | `hue` | Philips Hue bridges: HTTPS with the bridge's own certificate pinned, pairing, and a thread for each bridge; `hue::stream`, streaming to an entertainment area; `hue::dtls`, the encrypted connection a stream goes over (DTLS 1.2 with a pre-shared key, the client's side only) |
 | `midi` | the virtual CoreMIDI source on macOS for MSC; a stub elsewhere |
 | `midi_out` | MIDI outputs by name, for MIDI fixtures: CoreMIDI, the ALSA sequencer, WinMM |

@@ -1,68 +1,5 @@
-//! The bytes on the wire: Art-Net and sACN DMX packets, OSC messages and
-//! MIDI Show Control, each built to its spec.
-
-/// Art-Net's UDP port.
-pub const ARTNET_PORT: u16 = 6454;
-/// sACN's UDP port.
-pub const SACN_PORT: u16 = 5568;
-
-/// An ArtDmx packet: 512 levels for a 15-bit port-address.
-pub fn artnet(universe: u16, sequence: u8, slots: &[u8; 512]) -> Vec<u8> {
-    let mut p = b"Art-Net\0".to_vec();
-    // OpDmx (low byte first), protocol version 14, sequence, physical port.
-    p.extend([0x00, 0x50, 0, 14, sequence, 0]);
-    // The port-address: SubUni, then Net.
-    p.extend([(universe & 0xff) as u8, (universe >> 8) as u8 & 0x7f]);
-    p.extend(512u16.to_be_bytes());
-    p.extend(slots);
-    p
-}
-
-/// This console's sACN component id.
-pub const CID: [u8; 16] = *b"airsplice-light!";
-/// sACN's default priority.
-pub const SACN_PRIORITY: u8 = 100;
-
-/// An E1.31 data packet. `terminated` tells receivers this source has
-/// stopped, so they let go of it at once rather than after a timeout.
-pub fn sacn(universe: u16, sequence: u8, slots: &[u8; 512], terminated: bool) -> Vec<u8> {
-    let mut p = Vec::with_capacity(638);
-    // Root layer.
-    p.extend([0x00, 0x10, 0x00, 0x00]);
-    p.extend(b"ASC-E1.17\0\0\0");
-    p.extend([0, 0]); // flags and length, filled in below
-    p.extend(4u32.to_be_bytes());
-    p.extend(CID);
-    // Framing layer.
-    p.extend([0, 0]);
-    p.extend(2u32.to_be_bytes());
-    let mut name = [0u8; 64];
-    name[..18].copy_from_slice(b"Airsplice Lighting");
-    p.extend(name);
-    p.push(SACN_PRIORITY);
-    p.extend([0, 0]); // synchronization address: none
-    p.push(sequence);
-    p.push(if terminated { 0x40 } else { 0 });
-    p.extend(universe.to_be_bytes());
-    // DMP layer: set property, levels from address 0.
-    p.extend([0, 0]);
-    p.extend([0x02, 0xa1, 0, 0, 0, 1]);
-    p.extend(513u16.to_be_bytes());
-    p.push(0); // start code
-    p.extend(slots);
-    // Each layer's flags (0x7) and length, from its own start.
-    let len = p.len();
-    for at in [16, 38, 115] {
-        p[at..at + 2].copy_from_slice(&(0x7000 | (len - at) as u16).to_be_bytes());
-    }
-    p
-}
-
-/// The multicast group sACN receivers join for a universe.
-pub fn sacn_group(universe: u16) -> std::net::Ipv4Addr {
-    let [hi, lo] = universe.to_be_bytes();
-    std::net::Ipv4Addr::new(239, 255, hi, lo)
-}
+//! The bytes on the wire: OSC messages and MIDI Show Control, each built
+//! to its spec. DMX packets are in airsplice-dmx.
 
 // ---- OSC --------------------------------------------------------------------
 
@@ -213,23 +150,6 @@ pub fn parse_msc(text: &str, device: u8, format: u8) -> Result<Vec<u8>, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn artnet_and_sacn_packets_are_laid_out_to_spec() {
-        let mut slots = [0u8; 512];
-        slots[..3].copy_from_slice(&[1, 2, 3]);
-        let a = artnet(0x0123, 7, &slots);
-        assert_eq!(a.len(), 530);
-        assert_eq!(&a[..12], b"Art-Net\0\x00\x50\x00\x0e");
-        assert_eq!((a[12], a[14], a[15], &a[16..18], &a[18..21]), (7, 0x23, 0x01, &[2, 0][..], &[1, 2, 3][..]));
-        let s = sacn(7, 9, &slots, false);
-        assert_eq!(s.len(), 638);
-        // The lengths the standard asks for, from each layer's start.
-        assert_eq!((&s[16..18], &s[38..40], &s[115..117]), (&[0x72, 0x6e][..], &[0x72, 0x58][..], &[0x72, 0x0b][..]));
-        assert_eq!((s[108], s[111], s[112], &s[113..115], s[125], &s[126..129]), (100, 9, 0, &[0, 7][..], 0, &[1, 2, 3][..]));
-        assert_eq!(sacn(7, 9, &slots, true)[112], 0x40, "stream terminated");
-        assert_eq!(sacn_group(0x0102).octets(), [239, 255, 1, 2]);
-    }
 
     #[test]
     fn osc_text_becomes_messages() {
