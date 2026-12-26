@@ -50,6 +50,11 @@ Rules that hold the layers apart:
 | `remote-osc` | while remote control is on: reads OSC from its UDP port and queues the commands, which the DMX thread carries out |
 | `hue pairing` | while pairing: asks the bridge for a key each second until its button is pressed |
 
+If `dmx-out` or `dmx-beside` ends before the output is stopped (it
+panicked), the status bar says so (`Wire::dmx_error`, `fixture_problems`)
+in place of the last status it stored; the locks they shared stay usable,
+so the window and quitting carry on.
+
 OSC and MIDI Show Control are sent when a cue goes: from the
 UI thread for GO from a key or a button, and from the thread beside the DMX
 thread for a follow or a remote's GO. It is one UDP datagram, or one MIDI

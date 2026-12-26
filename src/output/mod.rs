@@ -68,6 +68,28 @@ pub fn destination(protocol: Protocol, host: &str, universe: u16) -> Result<(Soc
     Ok((to, number))
 }
 
+/// A lock, even if the thread that held it panicked: what these guard is
+/// plain data a half-finished update cannot corrupt, and the console must
+/// stay up to report that a thread died.
+fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Says that a thread ended while the output was still running (it
+/// panicked), by setting its flag when it is dropped.
+struct Alive<'a> {
+    flag: &'a AtomicBool,
+    stop: &'a AtomicBool,
+}
+
+impl Drop for Alive<'_> {
+    fn drop(&mut self) {
+        if !self.stop.load(Ordering::Relaxed) {
+            self.flag.store(true, Ordering::Release);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     frame: Frame,
@@ -127,6 +149,10 @@ pub struct Output {
 pub struct Wire {
     shared: Mutex<Shared>,
     stop: AtomicBool,
+    /// The DMX thread, or the thread beside it, ended before the output
+    /// was stopped.
+    dmx_dead: AtomicBool,
+    beside_dead: AtomicBool,
     socket: Option<UdpSocket>,
     midi: Mutex<Result<airsplice_midi::VirtualSource, String>>,
     /// The USB interface sending, and which it is.
@@ -164,9 +190,15 @@ impl Output {
         let wire = Arc::new(Wire { socket, midi: Mutex::new(midi::open()), beside: true, ..Wire::bare() });
         let theirs = wire.clone();
         // With no socket too: a USB interface is still given its levels.
-        let thread = std::thread::Builder::new().name("dmx-out".into()).spawn(move || run(&theirs)).expect("spawn the DMX thread");
+        let thread = std::thread::Builder::new().name("dmx-out".into()).spawn(move || {
+            let _alive = Alive { flag: &theirs.dmx_dead, stop: &theirs.stop };
+            run(&theirs)
+        }).expect("spawn the DMX thread");
         let theirs = wire.clone();
-        let beside = std::thread::Builder::new().name("dmx-beside".into()).spawn(move || run_beside(&theirs)).expect("spawn the thread beside the DMX thread");
+        let beside = std::thread::Builder::new().name("dmx-beside".into()).spawn(move || {
+            let _alive = Alive { flag: &theirs.beside_dead, stop: &theirs.stop };
+            run_beside(&theirs)
+        }).expect("spawn the thread beside the DMX thread");
         Output { wire, thread: Some(thread), beside: Some(beside) }
     }
 
@@ -178,7 +210,7 @@ impl Output {
     /// Have the DMX thread run `driver` before each send, every
     /// `DMX_INTERVAL`, from now on: it is what calls `set_frame`.
     pub fn drive(&self, driver: impl FnMut(&Wire) + Send + 'static) {
-        *self.driver.lock().unwrap() = Some(Box::new(driver));
+        *held(&self.driver) = Some(Box::new(driver));
     }
 }
 
@@ -188,6 +220,8 @@ impl Wire {
         Wire {
             shared: Mutex::default(),
             stop: AtomicBool::new(false),
+            dmx_dead: AtomicBool::new(false),
+            beside_dead: AtomicBool::new(false),
             socket: None,
             midi: Mutex::new(Err("off".into())),
             usb: Mutex::new(None),
@@ -209,7 +243,7 @@ impl Wire {
         if !self.beside {
             return job(self);
         }
-        self.side.lock().unwrap().jobs.push_back(Box::new(job));
+        held(&self.side).jobs.push_back(Box::new(job));
         self.side_wake.notify_one();
     }
 
@@ -221,7 +255,7 @@ impl Wire {
             self.send_hue(&hue);
             return;
         }
-        self.side.lock().unwrap().values = Some((osc, midi, hue));
+        held(&self.side).values = Some((osc, midi, hue));
         self.side_wake.notify_one();
     }
 
@@ -230,7 +264,7 @@ impl Wire {
     #[cfg(test)]
     pub fn sent(&self) {
         loop {
-            let side = self.side.lock().unwrap();
+            let side = held(&self.side);
             if side.jobs.is_empty() && side.values.is_none() && !side.busy {
                 return;
             }
@@ -249,13 +283,13 @@ impl Wire {
         if !self.silent {
             self.drive_usb(&frame);
         }
-        self.shared.lock().unwrap().frame = frame;
+        held(&self.shared).frame = frame;
     }
 
     /// Start, change or stop the USB interface for `frame`, and hand it its
     /// universe.
     fn drive_usb(&self, frame: &Frame) {
-        let mut usb = self.usb.lock().unwrap();
+        let mut usb = held(&self.usb);
         let want = match frame.protocol {
             Some(Protocol::UsbPro) if !frame.usb_port.is_empty() => Some((usb::Kind::Pro, frame.usb_port.clone())),
             Some(Protocol::OpenDmx) if !frame.usb_port.is_empty() => Some((usb::Kind::OpenDmx, frame.usb_port.clone())),
@@ -279,7 +313,7 @@ impl Wire {
         if self.silent {
             return;
         }
-        let mut f = self.fixtures.lock().unwrap();
+        let mut f = held(&self.fixtures);
         let mut problems = BTreeMap::new();
         for (host, port, path, v) in osc {
             let key = (host.clone(), *port, path.clone());
@@ -340,7 +374,7 @@ impl Wire {
             return;
         }
         let same = |l: &hue::Link, b: &hue::Bridge| hue::Bridge { area: None, ..l.bridge().clone() } == hue::Bridge { area: None, ..b.clone() };
-        let mut hue = self.hue.lock().unwrap();
+        let mut hue = held(&self.hue);
         hue.retain(|l| bridges.iter().any(|b| same(l, b)));
         for b in bridges {
             match hue.iter().find(|l| same(l, b)) {
@@ -353,10 +387,10 @@ impl Wire {
 
     /// What Hue lights should show: (bridge, light, state).
     pub fn send_hue(&self, states: &[(String, String, airsplice_fixture::hue::State)]) {
-        let hue = self.hue.lock().unwrap();
+        let hue = held(&self.hue);
         // After `send_fixtures`, which starts the problems afresh.
         if !self.silent && states.iter().any(|(b, ..)| !hue.iter().any(|l| l.bridge().id == *b)) {
-            self.fixtures.lock().unwrap().problems.insert("Hue".into(), "a patched light's bridge is not paired with this computer".into());
+            held(&self.fixtures).problems.insert("Hue".into(), "a patched light's bridge is not paired with this computer".into());
         }
         for link in hue.iter() {
             link.set(states.iter().filter(|(b, ..)| *b == link.bridge().id).map(|(_, l, s)| (l.clone(), *s)).collect());
@@ -365,27 +399,27 @@ impl Wire {
 
     /// Look for the bridges' lights again.
     pub fn look_for_hue_lights(&self) {
-        self.hue.lock().unwrap().iter().for_each(hue::Link::look);
+        held(&self.hue).iter().for_each(hue::Link::look);
     }
 
     /// The lights on each bridge, by its id.
     pub fn hue_lights(&self) -> Vec<(String, hue::Light)> {
-        self.hue.lock().unwrap().iter().flat_map(|l| l.lights().into_iter().map(|light| (l.bridge().id.clone(), light))).collect()
+        held(&self.hue).iter().flat_map(|l| l.lights().into_iter().map(|light| (l.bridge().id.clone(), light))).collect()
     }
 
     /// The entertainment areas on each bridge, by its id.
     pub fn hue_areas(&self) -> Vec<(String, hue::Area)> {
-        self.hue.lock().unwrap().iter().flat_map(|l| l.areas().into_iter().map(|a| (l.bridge().id.clone(), a))).collect()
+        held(&self.hue).iter().flat_map(|l| l.areas().into_iter().map(|a| (l.bridge().id.clone(), a))).collect()
     }
 
     /// Whether a bridge is being streamed to.
     pub fn hue_streaming(&self, bridge: &str) -> bool {
-        self.hue.lock().unwrap().iter().any(|l| l.bridge().id == bridge && l.is_streaming())
+        held(&self.hue).iter().any(|l| l.bridge().id == bridge && l.is_streaming())
     }
 
     /// Why a bridge, or a light on it, is not reached.
     pub fn hue_problem(&self, bridge: &str) -> Option<String> {
-        self.hue.lock().unwrap().iter().find(|l| l.bridge().id == bridge).and_then(hue::Link::problem)
+        held(&self.hue).iter().find(|l| l.bridge().id == bridge).and_then(hue::Link::problem)
     }
 
     /// Whether the bridges' lights or problems changed since last asked.
@@ -396,28 +430,35 @@ impl Wire {
     /// Why OSC destinations, MIDI outputs or Hue bridges fixtures use are
     /// not reached.
     pub fn fixture_problems(&self) -> BTreeMap<String, String> {
-        let mut problems = self.fixtures.lock().unwrap().problems.clone();
-        problems.extend(self.hue.lock().unwrap().iter().filter_map(|l| Some((l.bridge().name.clone(), l.problem()?))));
+        let mut problems = held(&self.fixtures).problems.clone();
+        if self.beside_dead.load(Ordering::Acquire) {
+            problems.insert("OSC, MIDI and Hue".into(), "output stopped: save and restart".into());
+        }
+        problems.extend(held(&self.hue).iter().filter_map(|l| Some((l.bridge().name.clone(), l.problem()?))));
         problems
     }
 
     pub fn frame(&self) -> Frame {
-        self.shared.lock().unwrap().frame.clone()
+        held(&self.shared).frame.clone()
     }
 
     /// Why DMX is not going out, if it is not.
     pub fn dmx_error(&self) -> Option<String> {
-        if let Some((_, iface)) = self.usb.lock().unwrap().as_ref() {
+        // Before anything else: the last error stored is not the news.
+        if self.dmx_dead.load(Ordering::Acquire) {
+            return Some("the DMX output stopped: nothing is being sent, save and restart".into());
+        }
+        if let Some((_, iface)) = held(&self.usb).as_ref() {
             return iface.problem();
         }
-        let frame_usb = self.shared.lock().unwrap().frame.protocol.is_some_and(Protocol::is_usb);
+        let frame_usb = held(&self.shared).frame.protocol.is_some_and(Protocol::is_usb);
         if frame_usb && !self.silent {
             return Some("choose the interface's port in the settings".into());
         }
         if self.socket.is_none() {
             return Some("no network socket".into());
         }
-        self.shared.lock().unwrap().error.clone()
+        held(&self.shared).error.clone()
     }
 
     /// Send a cue's OSC text; what was sent, for the status bar.
@@ -434,14 +475,14 @@ impl Wire {
     /// Send a cue's MIDI Show Control text.
     pub fn send_msc(&self, settings: &OutputSettings, text: &str) -> Result<String, String> {
         let message = msc::parse(text, settings.msc_device, settings.msc_format.byte())?;
-        let mut midi = self.midi.lock().unwrap();
+        let mut midi = held(&self.midi);
         midi.as_mut().map_err(|e| e.clone())?.send(&message)?;
         Ok(text.trim().to_uppercase())
     }
 
     /// The MIDI port's name, or why there is none.
     pub fn midi_status(&self) -> Result<&'static str, String> {
-        self.midi.lock().unwrap().as_ref().map(|_| midi::PORT_NAME).map_err(|e| e.clone())
+        held(&self.midi).as_ref().map(|_| midi::PORT_NAME).map_err(|e| e.clone())
     }
 }
 
@@ -452,9 +493,9 @@ impl Drop for Output {
             let _ = t.join();
         }
         // What drove it may hold more than this does: let go of it now.
-        *self.driver.lock().unwrap() = None;
+        *held(&self.driver) = None;
         // What was still to be sent is, before the thread beside it ends.
-        drop(self.wire.side.lock().unwrap());
+        drop(held(&self.wire.side));
         self.side_wake.notify_all();
         if let Some(t) = self.beside.take() {
             let _ = t.join();
@@ -489,7 +530,7 @@ pub fn broadcast_addresses() -> Vec<Ipv4Addr> {
 /// stops and nothing is left.
 fn run_beside(wire: &Wire) {
     loop {
-        let mut side = wire.side.lock().unwrap();
+        let mut side = held(&wire.side);
         side.busy = false;
         while side.jobs.is_empty() && side.values.is_none() {
             if wire.stop.load(Ordering::Relaxed) {
@@ -550,10 +591,10 @@ fn run(wire: &Wire) {
             looked = Instant::now();
         }
         // The levels as they are now, from whoever drives this.
-        if let Some(driver) = wire.driver.lock().unwrap().as_mut() {
+        if let Some(driver) = held(&wire.driver).as_mut() {
             driver(wire);
         }
-        let frame = wire.shared.lock().unwrap().frame.clone();
+        let frame = held(&wire.shared).frame.clone();
         // sACN universes no longer sent are let go of straight away.
         if last.protocol == Some(Protocol::Sacn) && (frame.protocol != last.protocol || frame.host != last.host) {
             send(&last, sequence, true, &broadcasts);
@@ -561,7 +602,7 @@ fn run(wire: &Wire) {
         // Sequence numbers start at 1: Art-Net's 0 means none.
         sequence = sequence.wrapping_add(1).max(1);
         let error = send(&frame, sequence, false, &broadcasts);
-        wire.shared.lock().unwrap().error = error;
+        held(&wire.shared).error = error;
         last = frame;
         due += DMX_INTERVAL;
         match due.checked_duration_since(Instant::now()) {
@@ -659,5 +700,34 @@ mod tests {
         assert!(output.fixture_problems().contains_key("No such output"));
         output.send_hue(&[("a bridge".into(), "a light".into(), Default::default())]);
         assert!(output.fixture_problems().contains_key("Hue"));
+    }
+
+    #[test]
+    fn a_dead_dmx_thread_is_said_so_not_hidden_behind_the_last_status() {
+        let output = Output::start();
+        assert_eq!(output.dmx_error(), None);
+        // Whatever drives the thread panicking ends it.
+        output.drive(|_| panic!("a test's driver panics, on purpose"));
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(output.dmx_error().is_some_and(|e| e.contains("stopped")), "{:?}", output.dmx_error());
+        // Stopping what is left of it does not panic on the poisoned lock.
+        drop(output);
+    }
+
+    #[test]
+    fn a_dead_thread_beside_it_is_said_so_in_the_fixture_problems() {
+        let output = Output::start();
+        assert!(output.fixture_problems().is_empty());
+        output.later(|_| panic!("a test's job panics, on purpose"));
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.fixture_problems().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(output.fixture_problems().values().any(|e| e.contains("stopped")), "{:?}", output.fixture_problems());
+        assert_eq!(output.dmx_error(), None, "the DMX thread is not the one that died");
+        drop(output);
     }
 }
