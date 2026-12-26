@@ -295,6 +295,8 @@ impl Console {
 
     /// Put a show in place, with nothing active and nothing set.
     fn load_show(&mut self, show: Show) {
+        // The new show's OSC and MIDI fixtures are sent their values afresh.
+        self.output.forget_fixtures();
         self.playing(|c| {
             c.show = show.into();
             c.engine = Engine::new();

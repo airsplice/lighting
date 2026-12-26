@@ -106,15 +106,41 @@ struct Shared {
 /// How long a MIDI output that could not be opened waits to be tried again.
 const RETRY: Duration = Duration::from_secs(2);
 
+/// How long an OSC value that has not changed waits before it is sent
+/// again: UDP loses datagrams, and a receiver that restarted knows nothing.
+/// Each value is one small datagram every ten seconds, and at most
+/// `RESEND_MOST` go in one call, so a big rig's are spread over the ticks.
+const RESEND: Duration = Duration::from_secs(10);
+const RESEND_MOST: usize = 32;
+
 /// OSC and MIDI fixtures: what was last sent, to send only changes, and
 /// the MIDI outputs open.
-#[derive(Default)]
 struct Fixtures {
-    osc: HashMap<(String, u16, String), f32>,
-    midi: HashMap<(String, u8, u8), Vec<u8>>,
+    /// The value last sent, and when.
+    osc: HashMap<(String, u16, String), (f32, Instant)>,
+    resend: Duration,
+    midi: HashMap<MidiKey, Vec<u8>>,
     ports: HashMap<String, Result<airsplice_midi::Output, (String, Instant)>>,
     /// Why an OSC destination or MIDI output is not being reached, by name.
     problems: BTreeMap<String, String>,
+}
+
+/// A MIDI output, a message's status and its first data byte: what a
+/// later message replaces.
+type MidiKey = (String, u8, u8);
+
+impl Default for Fixtures {
+    fn default() -> Self {
+        Fixtures { osc: HashMap::new(), resend: RESEND, midi: HashMap::new(), ports: HashMap::new(), problems: BTreeMap::new() }
+    }
+}
+
+impl Fixtures {
+    /// A MIDI output was opened again: it knows nothing of what was sent
+    /// to the one before, so everything for it is sent afresh.
+    fn forget_port(&mut self, port: &str) {
+        self.midi.retain(|k, _| k.0 != port);
+    }
 }
 
 /// What the DMX thread runs before each send, to be given the levels to
@@ -329,10 +355,17 @@ impl Wire {
         }
         let mut f = held(&self.fixtures);
         let mut problems = BTreeMap::new();
+        let mut resent = 0;
         for (host, port, path, v) in osc {
             let key = (host.clone(), *port, path.clone());
-            if f.osc.get(&key) == Some(v) {
-                continue;
+            if let Some((was, at)) = f.osc.get(&key)
+                && was == v
+            {
+                // Unchanged: sent again only when it has been quiet a long while.
+                if at.elapsed() < f.resend || resent >= RESEND_MOST {
+                    continue;
+                }
+                resent += 1;
             }
             let to = format!("{host}:{port}");
             let sent = self.socket.as_ref().ok_or_else(|| "no network socket".to_string()).and_then(|s| {
@@ -341,11 +374,23 @@ impl Wire {
             });
             match sent {
                 Ok(()) => {
-                    f.osc.insert(key, *v);
+                    f.osc.insert(key, (*v, Instant::now()));
                 }
                 Err(e) => {
                     problems.insert(to, e);
                 }
+            }
+        }
+        // A port opened again (it was missing or unplugged) is sent what it
+        // should be showing, even though that has not changed.
+        for port in midi.iter().map(|(p, _)| p).collect::<std::collections::BTreeSet<_>>() {
+            let retry = matches!(f.ports.get(port), Some(Err((_, at))) if at.elapsed() >= RETRY);
+            if retry || !f.ports.contains_key(port) {
+                let opened = midi::open_output(port).map_err(|e| (e, Instant::now()));
+                if opened.is_ok() {
+                    f.forget_port(port);
+                }
+                f.ports.insert(port.clone(), opened);
             }
         }
         for (port, bytes) in midi {
@@ -355,10 +400,6 @@ impl Wire {
             let key = (port.clone(), status, data);
             if f.midi.get(&key) == Some(bytes) {
                 continue;
-            }
-            let retry = matches!(f.ports.get(port), Some(Err((_, at))) if at.elapsed() >= RETRY);
-            if retry || !f.ports.contains_key(port) {
-                f.ports.insert(port.clone(), midi::open_output(port).map_err(|e| (e, Instant::now())));
             }
             let sent = match f.ports.get_mut(port) {
                 Some(Ok(out)) => out.send(bytes),
@@ -379,6 +420,16 @@ impl Wire {
             }
         }
         f.problems = problems;
+    }
+
+    /// What OSC and MIDI fixtures were last sent is forgotten, so what they
+    /// should show is sent afresh: another show was put in place, and its
+    /// fixtures may have the same hosts and numbers as the last show's with
+    /// other values, or none that this remembers right.
+    pub fn forget_fixtures(&self) {
+        let mut f = held(&self.fixtures);
+        f.osc.clear();
+        f.midi.clear();
     }
 
     /// The Hue bridges to send to. Those already connected stay so, and
@@ -882,5 +933,41 @@ mod tests {
         assert!(heard.iter().all(|h| !h.0 && h.2 == 1) && !heard.is_empty(), "{heard:?}");
         assert!(output.dmx_error().is_some_and(|e| e.contains("32769")), "{:?}", output.dmx_error());
         drop(output);
+    }
+
+    #[test]
+    fn osc_fixtures_are_sent_again_after_a_show_is_loaded_and_now_and_then() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let port = receiver.local_addr().unwrap().port();
+        let output = Output::start();
+        let osc = vec![("127.0.0.1".to_string(), port, "/haze".to_string(), 0.5f32)];
+        let mut buf = [0u8; 64];
+        output.send_fixtures(&osc, &[]);
+        assert!(receiver.recv_from(&mut buf).is_ok());
+        output.send_fixtures(&osc, &[]);
+        assert!(receiver.recv_from(&mut buf).is_err(), "unchanged: not sent");
+        // Another show is in place: the same value is sent again.
+        output.forget_fixtures();
+        output.send_fixtures(&osc, &[]);
+        assert!(receiver.recv_from(&mut buf).is_ok(), "sent after the cache is cleared");
+        // Quiet for the resend time: sent again, once.
+        held(&output.fixtures).resend = Duration::from_millis(100);
+        std::thread::sleep(Duration::from_millis(150));
+        output.send_fixtures(&osc, &[]);
+        assert!(receiver.recv_from(&mut buf).is_ok(), "resent when it has been quiet");
+        output.send_fixtures(&osc, &[]);
+        assert!(receiver.recv_from(&mut buf).is_err(), "and not again at once");
+    }
+
+    #[test]
+    fn a_midi_output_opened_again_is_sent_its_state_again() {
+        let mut f = Fixtures::default();
+        for port in ["IAC", "Other"] {
+            f.midi.insert((port.into(), 0xb0, 7), vec![0xb0, 7, 100]);
+            f.midi.insert((port.into(), 0x90, 60), vec![0x90, 60, 1]);
+        }
+        f.forget_port("IAC");
+        assert_eq!(f.midi.keys().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["Other", "Other"]);
     }
 }

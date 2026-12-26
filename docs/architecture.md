@@ -67,6 +67,10 @@ UI thread for GO from a key or a button, and from the thread beside the DMX
 thread for a follow or a remote's GO. It is one UDP datagram, or one MIDI
 message through a virtual CoreMIDI source. OSC and MIDI fixtures are sent
 from the thread beside the DMX thread, each interval, only what changed.
+What was last sent is forgotten when a show is loaded, a MIDI output that
+was missing is opened again (it is sent its state afresh), and an OSC value
+that has not changed is sent again after ten seconds (32 at most a call),
+since UDP loses datagrams.
 
 ## From a key press to the stage
 
