@@ -41,18 +41,40 @@ pub struct Document {
     /// How many times another show was put in place of this one: a save
     /// that finishes after that is not this document's.
     pub replaced: u64,
+    /// Why the working show kept last time was not used, for the status bar.
+    pub problem: Option<String>,
 }
 
 impl Document {
     /// The document kept at `store`, and its show; an empty one when there
     /// is none or it cannot be read.
     pub fn open(store: Option<PathBuf>) -> (Document, Show) {
-        let working: Working = store
+        let mut problem = None;
+        let mut working: Working = store
             .as_deref()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| log::warn!("ignoring the unreadable working show: {e}")).ok())
             .unwrap_or_default();
-        (Document { store, file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, replaced: 0 }, working.show)
+        // What was kept is checked as a file is: a bad value there would
+        // come back at every launch.
+        match working.show.checked() {
+            Ok((show, fixed)) => {
+                fixed.iter().for_each(|what| log::warn!("working show: {what}"));
+                working.show = show;
+            }
+            Err(e) => {
+                // Not thrown away: set aside, as the next edit keeps a new
+                // working show over the same name.
+                let aside = store.as_deref().map(|p| p.with_extension("rejected.json"));
+                if let (Some(from), Some(to)) = (&store, &aside) {
+                    let _ = std::fs::rename(from, to);
+                }
+                log::warn!("the working show was not used: {e}");
+                problem = Some(format!("The show kept from last time was not opened ({e}); it is set aside as {}", aside.as_deref().and_then(Path::file_name).map_or_else(String::new, |n| n.to_string_lossy().into_owned())));
+                working = Working::default();
+            }
+        }
+        (Document { store, file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, replaced: 0, problem }, working.show)
     }
 
     /// Keep `show` as the working show, atomically.
@@ -128,10 +150,27 @@ mod tests {
     }
 
     #[test]
+    fn a_working_show_with_a_universe_that_cannot_be_is_set_aside_not_kept_or_lost() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-rejected-{}", std::process::id()));
+        let store = dir.join("working.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut show = Show::demo();
+        show.patch[0].at = airsplice_fixture::Destination::Dmx { universe: 0, address: 1 };
+        Document::open(Some(store.clone())).0.keep(&show);
+        let (doc, shown) = Document::open(Some(store.clone()));
+        assert_eq!(shown, Show::default());
+        assert!(doc.problem.as_deref().is_some_and(|p| p.contains("universe 0") && p.contains("working.rejected.json")), "{:?}", doc.problem);
+        assert!(dir.join("working.rejected.json").exists() && !store.exists());
+        // The next launch starts clean.
+        assert!(Document::open(Some(store)).0.problem.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_extension_is_added_never_swapped_in() {
         assert_eq!(Document::file_for(Path::new("/s/Lear")), PathBuf::from("/s/Lear.airsplice"));
         assert_eq!(Document::file_for(Path::new("/s/Lear.v2")), PathBuf::from("/s/Lear.v2.airsplice"));
         assert_eq!(Document::file_for(Path::new("/s/Lear.AIRSPLICE")), PathBuf::from("/s/Lear.AIRSPLICE"));
-        assert_eq!(Document { store: None, file: None, dirty: false, dialog_open: false, edits: 0, replaced: 0 }.name(), "Untitled show");
+        assert_eq!(Document { store: None, file: None, dirty: false, dialog_open: false, edits: 0, replaced: 0, problem: None }.name(), "Untitled show");
     }
 }

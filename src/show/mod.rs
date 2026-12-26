@@ -13,6 +13,7 @@
 //! | `file` | reading and writing shows in `.airsplice` files |
 //! | `demo` | the demo show |
 
+mod check;
 mod cue_number;
 mod demo;
 mod file;
@@ -31,6 +32,10 @@ use serde_norway::Mapping;
 pub use cue_number::CueNumber;
 pub use file::{EXTENSION, LOCK_TIMEOUT, SECTION, SECTION_VERSION};
 pub use param::{Info, Param, Range, is_emitter};
+
+/// The highest universe a show can address: sACN's limit, which is the
+/// highest of the protocols (Art-Net's is `Protocol::max_universe`).
+pub const MAX_UNIVERSE: u16 = 63999;
 
 /// A patched fixture.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -132,6 +137,16 @@ impl Protocol {
             Protocol::Sacn => "sACN",
             Protocol::UsbPro => "USB Pro",
             Protocol::OpenDmx => "Open DMX",
+        }
+    }
+
+    /// The highest universe (counting from 1) this protocol can carry:
+    /// Art-Net's port-address is 15 bits, so 0 to 32767, which is 1 to 32768
+    /// here; sACN's go to 63999.
+    pub fn max_universe(self) -> u16 {
+        match self {
+            Protocol::ArtNet => 32768,
+            _ => MAX_UNIVERSE,
         }
     }
 
@@ -331,7 +346,7 @@ impl Show {
 
     /// The last address it uses.
     pub fn last_address(&self, f: &Fixture) -> Option<u16> {
-        f.dmx().map(|(_, a)| a + self.footprint(f) - 1)
+        f.dmx().map(|(_, a)| a.saturating_add(self.footprint(f).saturating_sub(1)))
     }
 
     /// What a fixture can be set to, in its type's order: its controls,
@@ -389,7 +404,7 @@ impl Show {
             .iter()
             .filter_map(|f| {
                 let (u, a) = f.dmx()?;
-                Some((f.channel, u, a, a + self.footprint(f) - 1))
+                Some((f.channel, u, a, a.saturating_add(self.footprint(f).saturating_sub(1))))
             })
             .collect();
         let mut out: Vec<u32> = spans.iter().filter(|a| spans.iter().any(|b| b.0 != a.0 && a.1 == b.1 && a.2 <= b.3 && b.2 <= a.3)).map(|a| a.0).collect();
@@ -400,8 +415,8 @@ impl Show {
     /// The first address in `universe` with room for `footprint` channels
     /// after everything patched there.
     pub fn next_address(&self, universe: u16, footprint: u16) -> Option<u16> {
-        let after = self.patch.iter().filter(|f| f.dmx().is_some_and(|(u, _)| u == universe)).filter_map(|f| self.last_address(f)).map(|a| a + 1).max().unwrap_or(1);
-        (after + footprint.max(1) - 1 <= 512).then_some(after)
+        let after = self.patch.iter().filter(|f| f.dmx().is_some_and(|(u, _)| u == universe)).filter_map(|f| self.last_address(f)).map(|a| a.saturating_add(1)).max().unwrap_or(1);
+        (after as u32 + footprint.max(1) as u32 - 1 <= 512).then_some(after)
     }
 
     /// The first channel after every one patched.

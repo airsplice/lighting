@@ -53,7 +53,7 @@ pub struct Frame {
 /// each network's own broadcast address) or multicast.
 pub fn destination(protocol: Protocol, host: &str, universe: u16) -> Result<(SocketAddr, u16), String> {
     let (default_ip, port, number): (IpAddr, u16, u16) = match protocol {
-        Protocol::ArtNet => (Ipv4Addr::BROADCAST.into(), airsplice_dmx::ARTNET_PORT, universe - 1),
+        Protocol::ArtNet => (Ipv4Addr::BROADCAST.into(), airsplice_dmx::ARTNET_PORT, universe.checked_sub(1).ok_or("universes start at 1")?),
         Protocol::Sacn => (airsplice_dmx::sacn_group(universe).into(), airsplice_dmx::SACN_PORT, universe),
         Protocol::UsbPro | Protocol::OpenDmx => return Err("a USB interface, not the network".into()),
     };
@@ -589,6 +589,7 @@ mod tests {
         assert_eq!(destination(Protocol::Sacn, " 10.0.0.5 ", 2), Ok(("10.0.0.5:5568".parse().unwrap(), 2)));
         assert_eq!(destination(Protocol::ArtNet, "127.0.0.1:7000", 1), Ok(("127.0.0.1:7000".parse().unwrap(), 0)));
         assert!(destination(Protocol::ArtNet, "desk", 1).is_err());
+        assert!(destination(Protocol::ArtNet, "", 0).is_err(), "universe 0 does not wrap to port-address 65535");
     }
 
     #[test]

@@ -208,7 +208,7 @@ impl Console {
                 let Some(f) = self.show.patch.iter_mut().find(|f| f.channel == c) else { return Ok(()) };
                 match (&mut f.at, field) {
                     (Destination::Dmx { universe, .. }, Field::FixtureUniverse(_)) => *universe = number(text, "universe", 1, 63999)?,
-                    (Destination::Dmx { address, .. }, Field::FixtureAddress(_)) => *address = number(text, "address", 1, 513 - footprint)?,
+                    (Destination::Dmx { address, .. }, Field::FixtureAddress(_)) => *address = number(text, "address", 1, 513u16.saturating_sub(footprint).max(1))?,
                     (Destination::Osc { host, .. }, Field::FixtureHost(_)) => {
                         if text.is_empty() {
                             return Err("an OSC host, such as 127.0.0.1".into());
