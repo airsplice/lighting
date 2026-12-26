@@ -126,10 +126,10 @@ from the console's state and sending what the user does back to it:
 `patch`, `playback`, `status_bar` and `settings`. `view/mod.rs` lays them
 out and binds the actions.
 
-**Shared pieces.** `widgets` (buttons, pills, fields, sliders), `theme`,
-`icons` and `color` (hue, saturation and brightness; hex; RGB to RGBW).
-`theme.rs`, and most of `icons.rs` and `widgets.rs`, are copies of
-airsplice-player's: change them in both repositories together.
+**Shared pieces.** `widgets` (buttons, pills, fields, sliders), `theme`
+and `icons` are `airsplice-ui`'s, in the airsplice-common repository, and
+every Airsplice app uses them: change them there. `color` (hue,
+saturation and brightness; hex; RGB to RGBW) is this app's own.
 
 ## Tests
 

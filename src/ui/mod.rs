@@ -2,7 +2,7 @@
 
 pub mod color;
 pub mod console;
-pub mod icons;
-pub mod theme;
 mod view;
-pub mod widgets;
+
+// The palette, icons and small components every Airsplice app shares.
+pub use airsplice_ui::{icons, theme, widgets};

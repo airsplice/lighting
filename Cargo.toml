@@ -25,6 +25,10 @@ if-addrs = "0.15.0"
 # under a `lighting` section. The crate lives in airsplice-player, checked
 # out beside this repository.
 airsplice-file = { path = "../common/crates/file" }
+# The palette, icons and small components the apps share, and the allocator
+# setting.
+airsplice-ui = { path = "../common/crates/ui" }
+airsplice-memory = { path = "../common/crates/memory" }
 # Fixture types (DMX, OSC, MIDI and Hue modes), the Open Fixture Library and
 # GDTF import (crates/fixture).
 airsplice-fixture = { path = "../common/crates/fixture" }

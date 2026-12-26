@@ -55,6 +55,7 @@ dependencies = [
 name = "airsplice-file"
 version = "0.1.0"
 dependencies = [
+ "airsplice-memory",
  "serde",
  "serde_norway",
 ]
@@ -75,6 +76,8 @@ version = "0.3.0"
 dependencies = [
  "airsplice-file",
  "airsplice-fixture",
+ "airsplice-memory",
+ "airsplice-ui",
  "alsa",
  "anyhow",
  "coremidi",
@@ -94,6 +97,21 @@ dependencies = [
  "usvg",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "airsplice-memory"
+version = "0.1.0"
+
+[[package]]
+name = "airsplice-ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "objc2",
+ "objc2-core-foundation",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -3875,7 +3893,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags 2.13.2",
+ "block2",
  "dispatch2",
+ "libc",
  "objc2",
 ]
 
