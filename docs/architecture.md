@@ -100,7 +100,7 @@ The cue list tracks: a cue stores only what it changes. `tracked` plays
 the cues up to one to get its look. `Engine` holds the programmer (values
 set by hand), the active cue, the fade in progress, the follow time, a
 held look (after the active cue is deleted), the grand master and
-blackout. Recording, updating and deleting are cue only: `write` gives the
+blackout. Record and Update never end a fade that is running or a held look: they leave the stage as it is (Record while a held look is on stage puts the look into the new cue). Renumbering a cue across the active one holds the stage's look. Recording, updating and deleting are cue only: `write` gives the
 next cue any value it relied on carrying through, so later cues keep their
 looks.
 

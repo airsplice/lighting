@@ -97,7 +97,15 @@ the end. **Update** adds it to an existing cue: the one open on the left, or
 else the active cue. The button names the cue it will update. Neither
 changes the stage: stored into the active cue (or a new cue straight after
 it), what you set becomes the cue's and the programmer clears; stored
-anywhere else, it stays on stage until you Clear.
+anywhere else, it stays on stage until you Clear. While a fade is running,
+Record and Update leave it running: the new cue is where the fade is going
+with what you set on it, what you set stays on stage until you Clear, and
+GO plays the new cue. After you delete the active cue, its look stays on
+stage until the next GO; Record then puts that look into the new cue
+(Update leaves it held), so nothing on stage changes. Typing a new number
+for a cue that moves it past the active cue (or the active cue past
+others) holds the look on stage in the same way, rather than changing it at
+once.
 
 **Blind.** To change a cue without playing it, open it and click **Edit
 blind** (Cmd-B). The channels show that cue's look, colored by where each

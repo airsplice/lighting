@@ -161,6 +161,8 @@ fn record_goes_after_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext) {
     assert_eq!(dmx(&view, cx, 101), 102, "what was set is still on stage");
     // With the active cue open, the new cue takes over the stage.
     cx.simulate_keystrokes("secondary-backspace space");
+    // Once its fade is over: Record while it runs leaves it running.
+    set_time(&view, cx, 1000.0);
     click(cx, "cue 1", Modifiers::none());
     click(cx, "tile 2", Modifiers::none());
     cx.simulate_keystrokes("9 0 enter secondary-r");
