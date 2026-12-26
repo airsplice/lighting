@@ -17,7 +17,8 @@
 //! also why a cue is named in the address and not as an argument: a
 //! button's 1 on `/go` is GO, not cue 1. Bundles run at once, in order;
 //! their time tags are not waited for. Anything else, or anything
-//! malformed, is ignored.
+//! malformed, is ignored. Packets are read as `airsplice_remote::osc`
+//! reads them.
 //!
 //! Nothing listens until it is switched on in Settings. Whether it is,
 //! and the port, are this computer's to choose, kept beside the working
@@ -31,6 +32,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use airsplice_remote::osc::{self, OscType, number, pressed};
 use serde::{Deserialize, Serialize};
 
 use crate::show::CueNumber;
@@ -59,80 +61,7 @@ pub enum Command {
     Master(f32),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Arg {
-    Number(f64),
-    Bool(bool),
-    Other,
-}
-
-/// A string padded to four bytes, and what follows it.
-fn string(bytes: &[u8]) -> Option<(&str, &[u8])> {
-    let end = bytes.iter().position(|b| *b == 0)?;
-    let text = std::str::from_utf8(&bytes[..end]).ok()?;
-    Some((text, bytes.get((end + 4) & !3..)?))
-}
-
-fn take<const N: usize>(bytes: &[u8]) -> Option<([u8; N], &[u8])> {
-    Some((bytes.get(..N)?.try_into().ok()?, &bytes[N..]))
-}
-
-/// One message's address and arguments.
-fn message(bytes: &[u8]) -> Option<(&str, Vec<Arg>)> {
-    let (address, rest) = string(bytes)?;
-    // Old senders leave the type tags out when there are no arguments.
-    if rest.is_empty() {
-        return Some((address, Vec::new()));
-    }
-    let (tags, mut rest) = string(rest)?;
-    let mut args = Vec::new();
-    for tag in tags.strip_prefix(',')?.chars() {
-        args.push(match tag {
-            'i' => {
-                let (v, r) = take::<4>(rest)?;
-                rest = r;
-                Arg::Number(i32::from_be_bytes(v) as f64)
-            }
-            'f' => {
-                let (v, r) = take::<4>(rest)?;
-                rest = r;
-                Arg::Number(f32::from_be_bytes(v) as f64)
-            }
-            'h' => {
-                let (v, r) = take::<8>(rest)?;
-                rest = r;
-                Arg::Number(i64::from_be_bytes(v) as f64)
-            }
-            'd' => {
-                let (v, r) = take::<8>(rest)?;
-                rest = r;
-                Arg::Number(f64::from_be_bytes(v))
-            }
-            'T' => Arg::Bool(true),
-            'F' => Arg::Bool(false),
-            's' | 'S' => {
-                rest = string(rest)?.1;
-                Arg::Other
-            }
-            'N' | 'I' => Arg::Other,
-            // A type whose length is not known: the rest cannot be read.
-            _ => return None,
-        });
-    }
-    Some((address, args))
-}
-
-/// A trigger: no arguments, or a button's press (anything but 0).
-fn pressed(args: &[Arg]) -> bool {
-    match args.first() {
-        None => true,
-        Some(Arg::Number(v)) => *v != 0.0,
-        Some(Arg::Bool(on)) => *on,
-        Some(Arg::Other) => false,
-    }
-}
-
-fn command(address: &str, args: &[Arg]) -> Option<Command> {
+fn command(address: &str, args: &[OscType]) -> Option<Command> {
     let path = address.strip_prefix(PREFIX)?;
     let press = |c: Command| pressed(args).then_some(c);
     match path {
@@ -141,12 +70,13 @@ fn command(address: &str, args: &[Arg]) -> Option<Command> {
         "/release" => press(Command::Release),
         "/blackout" => match args {
             [] => Some(Command::Blackout(None)),
-            [Arg::Number(v)] => Some(Command::Blackout(Some(*v != 0.0))),
-            [Arg::Bool(on)] => Some(Command::Blackout(Some(*on))),
+            // A number, or a bool as 1 or 0.
+            [arg] => number(Some(arg)).map(|v| Command::Blackout(Some(v != 0.0))),
             _ => None,
         },
         "/master" => match args {
-            [Arg::Number(v)] if v.is_finite() => Some(Command::Master(v.clamp(0.0, 1.0) as f32)),
+            [OscType::Bool(_)] => None,
+            [arg] => number(Some(arg)).filter(|v| v.is_finite()).map(|v| Command::Master(v.clamp(0.0, 1.0) as f32)),
             _ => None,
         },
         _ => {
@@ -160,32 +90,10 @@ fn command(address: &str, args: &[Arg]) -> Option<Command> {
     }
 }
 
-fn collect(bytes: &[u8], depth: u8, out: &mut Vec<Command>) {
-    let Some(mut rest) = bytes.strip_prefix(b"#bundle\0") else {
-        out.extend(message(bytes).and_then(|(address, args)| command(address, &args)));
-        return;
-    };
-    // Bundles in bundles, but not without end.
-    if depth >= 8 {
-        return;
-    }
-    // Past the time tag.
-    let Some(elements) = rest.get(8..) else { return };
-    rest = elements;
-    while let Some((size, after)) = take::<4>(rest) {
-        let size = u32::from_be_bytes(size) as usize;
-        let Some(element) = after.get(..size) else { return };
-        collect(element, depth + 1, out);
-        rest = &after[size..];
-    }
-}
-
 /// The commands in an OSC packet, in order; none if it is not OSC or not
 /// for us.
 pub fn commands(packet: &[u8]) -> Vec<Command> {
-    let mut out = Vec::new();
-    collect(packet, 0, &mut out);
-    out
+    osc::messages(packet).iter().filter_map(|m| command(&m.addr, &m.args)).collect()
 }
 
 /// Whether to listen, and where. This computer's, not the show's.
@@ -306,7 +214,7 @@ impl Drop for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::packets::{OscArg, osc_message};
+    use airsplice_remote::osc::{OscType as OscArg, message as osc_message};
 
     fn of(address: &str, args: &[OscArg]) -> Vec<Command> {
         commands(&osc_message(address, args))
@@ -331,7 +239,7 @@ mod tests {
         assert_eq!(of("/airsplice/lighting/go", &[OscArg::Int(1)]), [Command::Go], "a press is GO, not cue 1");
         assert_eq!(of("/airsplice/lighting/go", &[OscArg::Float(0.0)]), []);
         assert_eq!(of("/airsplice/lighting/go/3", &[OscArg::Int(0)]), []);
-        assert_eq!(of("/airsplice/lighting/back", &[OscArg::Str("x".into())]), []);
+        assert_eq!(of("/airsplice/lighting/back", &[OscArg::String("x".into())]), []);
     }
 
     #[test]

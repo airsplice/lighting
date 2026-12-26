@@ -82,10 +82,10 @@ dependencies = [
  "airsplice-file",
  "airsplice-fixture",
  "airsplice-memory",
+ "airsplice-midi",
+ "airsplice-remote",
  "airsplice-ui",
- "alsa",
  "anyhow",
- "coremidi",
  "dirs 7.0.0",
  "env_logger",
  "gpui",
@@ -107,6 +107,24 @@ dependencies = [
 [[package]]
 name = "airsplice-memory"
 version = "0.1.0"
+
+[[package]]
+name = "airsplice-midi"
+version = "0.1.0"
+dependencies = [
+ "alsa",
+ "core-foundation-sys",
+ "coremidi",
+ "log",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "airsplice-remote"
+version = "0.1.0"
+dependencies = [
+ "rosc",
+]
 
 [[package]]
 name = "airsplice-ui"
@@ -4828,6 +4846,17 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rosc"
+version = "0.11.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd37602e1513794e952274082d074e8d31aa7f64d047e3acb746c91db40600a5"
+dependencies = [
+ "byteorder",
+ "nom 7.1.3",
+ "time",
 ]
 
 [[package]]

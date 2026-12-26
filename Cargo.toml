@@ -38,18 +38,19 @@ serde_norway = "0.9.42"
 # HTTPS to Philips Hue bridges, with the TLS library GPUI already brings.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17"
+# OSC and MIDI Show Control written, and Lighting's own OSC remote read
+# (airsplice-remote); MIDI out through CoreMIDI, the ALSA sequencer and
+# WinMM (airsplice-midi).
+airsplice-remote = { path = "../common/crates/remote" }
+airsplice-midi = { path = "../common/crates/midi" }
 
 # USB DMX interfaces through termios.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# MIDI out to fixtures and controllers through the ALSA sequencer.
-[target.'cfg(target_os = "linux")'.dependencies]
-alsa = "0.11"
-
-# USB DMX interfaces (serial ports) and MIDI out through Win32.
+# USB DMX interfaces (serial ports) through Win32.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_System_IO", "Win32_Media", "Win32_Media_Audio", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Devices_Communication", "Win32_System_IO", "Win32_System_Registry"] }
 
 # The Windows exe's icon and title: see build.rs.
 [target.'cfg(windows)'.build-dependencies]
@@ -58,9 +59,6 @@ winresource = "0.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-# MIDI Show Control out through a virtual CoreMIDI source (0.8: 0.9 needs
-# a newer core-foundation than GPUI's).
-coremidi = "0.8"
 # The Dock icon when run with `cargo run`.
 objc2 = "0.6"
 

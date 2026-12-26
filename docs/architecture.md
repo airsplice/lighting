@@ -7,11 +7,13 @@ layers below it.
 |---|---|---|---|
 | UI | `src/ui/` | everything below, GPUI | the window: state, what the user does, drawing |
 | Playback's time | `src/playback.rs` | `engine`, `output`, `remote`, `show` | plays a copy of the engine and the show on the DMX thread: fades, follows and their triggers, the remote's commands, the levels at each interval |
-| Output | `src/output/` | `show` | sends DMX (network or USB), fixtures' OSC and MIDI, Philips Hue lights' states, and cues' OSC and MIDI Show Control |
-| Remote | `src/remote.rs` | `show` | hears OSC and turns it into playback commands; its settings, kept on this computer |
+| Output | `src/output/` | `show`, `airsplice-remote`, `airsplice-midi` | sends DMX (network or USB), fixtures' OSC and MIDI, Philips Hue lights' states, and cues' OSC and MIDI Show Control |
+| Remote | `src/remote.rs` | `show`, `airsplice-remote` | hears OSC and turns it into playback commands; its settings, kept on this computer |
 | Playback | `src/engine.rs` | `show` | tracking, fades, GO and BACK, recording, what goes on the wire (DMX levels, OSC and MIDI values, Hue states) |
 | Show | `src/show/` | `airsplice-file`, `airsplice-fixture` | the show itself, its fixture library, and its file |
 | Fixture types | airsplice-common's `crates/fixture/` | nothing in this repository | fixture types (DMX, OSC, MIDI and Hue modes and their controls), the Open Fixture Library converted and bundled, GDTF import |
+| Remote messages | airsplice-common's `crates/remote/` | nothing in this repository | OSC written and read, a cue's OSC text, MIDI Show Control from a cue's text; shared with Player and Graphics |
+| MIDI | airsplice-common's `crates/midi/` | nothing in this repository | MIDI outputs by name (CoreMIDI, the ALSA sequencer, WinMM) and the virtual CoreMIDI source |
 
 Rules that hold the layers apart:
 
@@ -91,10 +93,8 @@ looks.
 | Module | Holds |
 |---|---|
 | `mod.rs` | `Output`: the DMX thread, destinations (broadcast, multicast, one host), the USB interface, OSC and MIDI fixtures, cues' OSC and MSC |
-| `packets` | OSC and MSC packets, and parsing a cue's OSC and MSC text. Art-Net and sACN packets come from `airsplice-dmx` (`common/crates/dmx`) |
 | `hue` | Philips Hue bridges: HTTPS with the bridge's own certificate pinned, pairing, and a thread for each bridge; `hue::stream`, streaming to an entertainment area; `hue::dtls`, the encrypted connection a stream goes over (DTLS 1.2 with a pre-shared key, the client's side only) |
-| `midi` | the virtual CoreMIDI source on macOS for MSC; a stub elsewhere |
-| `midi_out` | MIDI outputs by name, for MIDI fixtures: CoreMIDI, the ALSA sequencer, WinMM |
+| `midi` | Lighting's names for MIDI: the virtual source for MSC (macOS only) and MIDI outputs by name for MIDI fixtures, both from airsplice-midi |
 | `serial` | serial ports, at any speed, with break: termios (custom speeds through `IOSSIOSPEED` or `termios2`), Win32 |
 | `usb` | USB DMX interfaces on a thread each: the Enttec Pro protocol, and Open DMX |
 
@@ -136,7 +136,8 @@ saturation and brightness; hex; RGB to RGBW) is this app's own.
 | Where | What |
 |---|---|
 | beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models |
-| `src/remote.rs` | OSC decoded, malformed packets, and the listener on a port of its own |
+| `src/remote.rs` | OSC addresses and their commands, malformed packets, and the listener on a port of its own |
+| airsplice-common's `crates/remote/`, `crates/midi/` | OSC and MSC written and read; MIDI outputs |
 | `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area |
 | `src/output/mod.rs` | DMX and OSC reaching a socket on this computer, on ports of their own |
 | `src/output/hue/` | pairing, fades and streaming against a stand-in bridge on this computer, over TLS and DTLS; with `cargo test -- --ignored openssl`, the DTLS handshake against OpenSSL's server |

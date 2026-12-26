@@ -186,12 +186,12 @@ impl Console {
                     Field::CueFade => self.show.cues[ix].fade = seconds(text)?,
                     Field::CueFollow => self.show.cues[ix].follow = if text.is_empty() { None } else { Some(seconds(text)?) },
                     Field::CueOsc => {
-                        crate::output::packets::parse_osc(text)?;
+                        airsplice_remote::osc::parse_text(text)?;
                         self.show.cues[ix].osc = text.into();
                     }
                     Field::CueMsc => {
                         if !text.is_empty() {
-                            crate::output::packets::parse_msc(text, 0, 0)?;
+                            airsplice_remote::msc::parse(text, 0, 0)?;
                         }
                         self.show.cues[ix].msc = text.into();
                     }

@@ -3,7 +3,7 @@
 use std::net::UdpSocket;
 
 use super::*;
-use crate::output::packets::{OscArg, osc_message};
+use airsplice_remote::osc::{OscType as OscArg, message as osc_message};
 
 /// Send `address` to the console's listener and tick until `done`.
 fn send(view: &gpui::Entity<Console>, cx: &mut VisualTestContext, address: &str, args: &[OscArg], done: impl Fn(&Console) -> bool) {
