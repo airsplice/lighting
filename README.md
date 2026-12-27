@@ -97,7 +97,15 @@ the end. **Update** adds it to an existing cue: the one open on the left, or
 else the active cue. The button names the cue it will update. Neither
 changes the stage: stored into the active cue (or a new cue straight after
 it), what you set becomes the cue's and the programmer clears; stored
-anywhere else, it stays on stage until you Clear.
+anywhere else, it stays on stage until you Clear. While a fade is running,
+Record and Update leave it running: the new cue is where the fade is going
+with what you set on it, what you set stays on stage until you Clear, and
+GO plays the new cue. After you delete the active cue, its look stays on
+stage until the next GO; Record then puts that look into the new cue
+(Update leaves it held), so nothing on stage changes. Typing a new number
+for a cue that moves it past the active cue (or the active cue past
+others) holds the look on stage in the same way, rather than changing it at
+once.
 
 **Blind.** To change a cue without playing it, open it and click **Edit
 blind** (Cmd-B). The channels show that cue's look, colored by where each
@@ -271,6 +279,15 @@ folder (`~/Library/Application Support/airsplice-lighting` on macOS).
 writes an `.airsplice` file with the show under `lighting`. A dot after
 the show's name means changes not yet saved. New and Open ask before
 replacing a show with unsaved changes.
+
+The console's own files in that folder (the working show `working.json`,
+the stage `stage.json`, the remote control settings `remote.json`, the
+sACN id `sacn.json` and the paired Hue bridges `hue.json`) each name their
+version. One that cannot be read, or that a newer version of the console
+wrote, is never used as if it were empty and never written over: it is
+set aside beside itself (`working.rejected.json`, then
+`working.rejected-2.json`), the console starts without it, and the status
+bar says which file and why.
 
 Saving is done in the background, so the window and the lights never wait
 for it. Two tools saving the same file take turns; if another one still

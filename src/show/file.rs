@@ -160,6 +160,10 @@ impl Show {
         let mut show: Show = from_plain(section).with_context(|| format!("{name}: {SECTION}"))?;
         show.patch.sort_by_key(|f| f.channel);
         show.cues.sort_by_key(|c| c.number);
+        let (show, fixed) = show.checked().map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+        for what in fixed {
+            log::warn!("{name}: {what}");
+        }
         Ok(show)
     }
 

@@ -52,16 +52,23 @@ impl Console {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open Show".into()) });
         cx.spawn_in(window, async move |this, cx| {
             let chosen = rx.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.doc.dialog_open = false;
-                let Ok(Ok(Some(paths))) = chosen else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                match Show::load(&path) {
-                    Ok(show) => this.replace_show(show, Some(path), window, cx),
-                    Err(e) => {
-                        this.set_notice(format!("Not opened: {e:#}"), true);
-                        cx.notify();
-                    }
+            let path = this
+                .update(cx, |this, _| {
+                    this.doc.dialog_open = false;
+                    let Ok(Ok(Some(paths))) = chosen else { return None };
+                    paths.into_iter().next()
+                })
+                .ok()
+                .flatten();
+            let Some(path) = path else { return };
+            // Reading and checking a big show takes a while: off the UI thread.
+            let loading = path.clone();
+            let loaded = cx.background_executor().spawn(async move { Show::load(&loading).map_err(|e| format!("{e:#}")) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match loaded {
+                Ok(show) => this.replace_show(show, Some(path), window, cx),
+                Err(e) => {
+                    this.set_notice(format!("Not opened: {e}"), true);
+                    cx.notify();
                 }
             });
         })

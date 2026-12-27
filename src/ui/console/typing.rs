@@ -176,7 +176,10 @@ impl Console {
                 let (Some(from), Some(to)) = (cue_number, CueNumber::parse(text)) else {
                     return Err(format!("not a cue number: {text}"));
                 };
-                self.playing(|c| c.engine.renumber(&mut c.show, from, to)).map_err(|e| e.to_string())?;
+                self.playing(|c| {
+                    let now = c.now();
+                    c.engine.renumber(&mut c.show, from, to, now)
+                }).map_err(|e| e.to_string())?;
                 self.cue_selected = Some(to);
             }
             Field::CueLabel | Field::CueFade | Field::CueFollow | Field::CueOsc | Field::CueMsc => {
@@ -204,11 +207,12 @@ impl Console {
                 }
             }
             Field::FixtureUniverse(c) | Field::FixtureAddress(c) | Field::FixtureHost(c) | Field::FixturePort(c) | Field::FixtureMidiChannel(c) => {
+                let protocol = self.show.output.protocol;
                 let footprint = self.show.fixture(c).map_or(1, |f| self.show.footprint(f)).max(1);
                 let Some(f) = self.show.patch.iter_mut().find(|f| f.channel == c) else { return Ok(()) };
                 match (&mut f.at, field) {
-                    (Destination::Dmx { universe, .. }, Field::FixtureUniverse(_)) => *universe = number(text, "universe", 1, 63999)?,
-                    (Destination::Dmx { address, .. }, Field::FixtureAddress(_)) => *address = number(text, "address", 1, 513 - footprint)?,
+                    (Destination::Dmx { universe, .. }, Field::FixtureUniverse(_)) => *universe = number(text, "universe", 1, protocol.max_universe())?,
+                    (Destination::Dmx { address, .. }, Field::FixtureAddress(_)) => *address = number(text, "address", 1, 513u16.saturating_sub(footprint).max(1))?,
                     (Destination::Osc { host, .. }, Field::FixtureHost(_)) => {
                         if text.is_empty() {
                             return Err("an OSC host, such as 127.0.0.1".into());
@@ -224,7 +228,7 @@ impl Console {
             Field::AddCount => self.add.count = number(text, "count", 1, 512)?,
             Field::AddChannel => self.add.channel = number(text, "channel", 1, 99999)?,
             Field::AddUniverse => {
-                self.add.universe = number(text, "universe", 1, 63999)?;
+                self.add.universe = number(text, "universe", 1, self.show.output.protocol.max_universe())?;
                 self.add.address = self.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
             }
             Field::AddAddress => self.add.address = number(text, "address", 1, 512)?,
@@ -236,7 +240,7 @@ impl Console {
             }
             Field::AddPort => self.add.port = number(text, "port", 1, 65535)?,
             Field::AddMidiChannel => self.add.midi_channel = number(text, "MIDI channel", 1, 16)?,
-            Field::UsbUniverse => self.show.output.usb_universe = number(text, "universe", 1, 63999)?,
+            Field::UsbUniverse => self.show.output.usb_universe = number(text, "universe", 1, crate::show::MAX_UNIVERSE)?,
             Field::Editor(e) => self.apply_editor_field(e, text)?,
             Field::DmxHost => {
                 if !text.is_empty() {

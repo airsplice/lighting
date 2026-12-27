@@ -546,7 +546,15 @@ impl Engine {
     /// straight after what is on stage, the new cue becomes active and the
     /// programmer clears (its values are the cue's now); recorded anywhere
     /// else, the programmer stays on stage until cleared.
-    pub fn record(&mut self, show: &mut Show, after: Option<CueNumber>) -> Result<CueNumber> {
+    ///
+    /// While a fade is running the stage is not touched and nothing new
+    /// becomes active: the new cue is where the fade is going (the active
+    /// cue's look) with the programmer on it, the programmer stays, and GO
+    /// plays the new cue. While a look is held (the active cue was
+    /// deleted), the held look is recorded into the new cue along with the
+    /// programmer, so what is on stage is the cue and the hold ends.
+    pub fn record(&mut self, show: &mut Show, after: Option<CueNumber>, now: f64) -> Result<CueNumber> {
+        let held = self.held_values(show);
         show.stamp();
         let anchor = after.or(self.active);
         let at = match anchor {
@@ -564,15 +572,17 @@ impl Engine {
             Some(active) => anchor == Some(active),
             None => at == 0,
         };
+        // Mid-fade, the fade is left running (see above).
+        let live = live && !self.is_fading(now);
         show.cues.insert(at, Cue { number, ..Cue::default() });
-        self.store(show, at, live);
+        self.store(show, at, live, if live { held } else { Look::new() });
         Ok(number)
     }
 
     /// Add the programmer to cue `number`, or to the active cue. Later cues
     /// keep their looks. The programmer clears when the cue is active;
     /// otherwise it stays on stage until cleared.
-    pub fn update(&mut self, show: &mut Show, number: Option<CueNumber>) -> Result<CueNumber> {
+    pub fn update(&mut self, show: &mut Show, number: Option<CueNumber>, now: f64) -> Result<CueNumber> {
         show.stamp();
         let Some(number) = number.or(self.active) else {
             bail!("no cue to update: go to a cue or select one");
@@ -581,8 +591,11 @@ impl Engine {
         if self.programmer.is_empty() {
             bail!("nothing to update: set some values first");
         }
-        let activate = self.active == Some(number);
-        self.store(show, at, activate);
+        // Not while a fade runs or a look is held: those are not the cue's
+        // own look, and ending them would change the stage. The cue gets
+        // the programmer, which stays on stage until cleared.
+        let activate = self.active == Some(number) && !self.is_fading(now) && self.hold.is_none();
+        self.store(show, at, activate, Look::new());
         Ok(number)
     }
 
@@ -604,10 +617,20 @@ impl Engine {
         moved
     }
 
-    /// Store the programmer into the cue at `at`. Made active, the cue is
-    /// what is on stage, so the programmer clears; otherwise it is kept.
-    fn store(&mut self, show: &mut Show, at: usize, activate: bool) {
-        let values = if activate { std::mem::take(&mut self.programmer) } else { self.programmer.clone() };
+    /// What a held look has that the active cue's does not: what recording
+    /// from the stage must keep. Empty with nothing held.
+    fn held_values(&self, show: &Show) -> Look {
+        let Some(hold) = &self.hold else { return Look::new() };
+        let tracked = tracked(show, self.active);
+        hold.iter().filter(|(key, v)| tracked.get(key).is_some_and(|t| t != *v)).map(|(key, v)| (*key, *v)).collect()
+    }
+
+    /// Store `captured` and the programmer into the cue at `at`. Made
+    /// active, the cue is what is on stage, so the programmer clears;
+    /// otherwise it is kept.
+    fn store(&mut self, show: &mut Show, at: usize, activate: bool, captured: Look) {
+        let mut values = captured;
+        values.extend(if activate { std::mem::take(&mut self.programmer) } else { self.programmer.clone() });
         write(show, at, &values);
         if !activate {
             return;
@@ -643,8 +666,13 @@ impl Engine {
     }
 
     /// Set a cue's number, keeping the list in order. The active cue
-    /// follows its new number.
-    pub fn renumber(&mut self, show: &mut Show, from: CueNumber, to: CueNumber) -> Result<()> {
+    /// follows its new number. A cue moved across the active one, or the
+    /// active cue moved across others, changes which cues play up to it, so
+    /// its look would change on stage at once: instead the look on stage is
+    /// held (as when the active cue is deleted) until the next GO, BACK or
+    /// RELEASE.
+    pub fn renumber(&mut self, show: &mut Show, from: CueNumber, to: CueNumber, now: f64) -> Result<()> {
+        let before = self.active.map(|a| (tracked(show, Some(a)), self.playback(show, now)));
         show.stamp();
         if from == to {
             return Ok(());
@@ -657,6 +685,13 @@ impl Engine {
         show.cues.sort_by_key(|c| c.number);
         if self.active == Some(from) {
             self.active = Some(to);
+        }
+        if let Some((was, on_stage)) = before
+            && tracked(show, self.active) != was
+        {
+            self.fade = None;
+            self.follow_at = None;
+            self.hold = Some(on_stage);
         }
         Ok(())
     }
@@ -881,7 +916,7 @@ mod tests {
         e.go(&show, 0.0);
         let cue2 = tracked(&show, Some(CueNumber::whole(2)));
         e.programmer.insert(I1, 0.8);
-        let n = e.record(&mut show, None).unwrap();
+        let n = e.record(&mut show, None, 1000.0).unwrap();
         assert_eq!(n.to_string(), "1.5");
         assert_eq!(e.active(), Some(n));
         assert!(e.programmer.is_empty());
@@ -891,10 +926,10 @@ mod tests {
         // At the end of the list: the next whole number.
         e.go(&show, 1.0);
         e.programmer.insert(I2, 0.3);
-        assert_eq!(e.record(&mut show, None).unwrap(), CueNumber::whole(3));
+        assert_eq!(e.record(&mut show, None, 1000.0).unwrap(), CueNumber::whole(3));
         // With nothing played: at the end.
         let mut fresh = Engine::new();
-        assert_eq!(fresh.record(&mut show, None).unwrap(), CueNumber::whole(4), "an empty cue (for its triggers)");
+        assert_eq!(fresh.record(&mut show, None, 1000.0).unwrap(), CueNumber::whole(4), "an empty cue (for its triggers)");
         assert_eq!(fresh.active(), None);
     }
 
@@ -907,7 +942,7 @@ mod tests {
         let cue3 = tracked(&show, Some(CueNumber::whole(3)));
         e.programmer.insert(I1, 0.8);
         // After cue 2, while cue 1 plays.
-        let n = e.record(&mut show, Some(CueNumber::whole(2))).unwrap();
+        let n = e.record(&mut show, Some(CueNumber::whole(2)), 1000.0).unwrap();
         assert_eq!(n.to_string(), "2.5");
         assert_eq!(show.cues.iter().map(|c| c.number.to_string()).collect::<Vec<_>>(), ["1", "2", "2.5", "3"]);
         assert_eq!(show.cues[2].moves[&1][&Param::INTENSITY], 0.8);
@@ -917,14 +952,14 @@ mod tests {
         assert_eq!(e.programmer.get(&I1), Some(&0.8), "what was set stays on stage");
         assert_eq!(at(&e, &show, 0.0, I1), 0.8);
         // After the active cue, given or not: it goes live.
-        assert_eq!(e.record(&mut show, Some(CueNumber::whole(1))).unwrap().to_string(), "1.5");
+        assert_eq!(e.record(&mut show, Some(CueNumber::whole(1)), 1000.0).unwrap().to_string(), "1.5");
         assert_eq!(e.active().map(|n| n.to_string()), Some("1.5".into()));
         assert!(e.programmer.is_empty());
         // The first cue of an empty list, with nothing active, goes live too.
         let mut empty = rig();
         let mut e = Engine::new();
         e.programmer.insert(I1, 0.3);
-        assert_eq!(e.record(&mut empty, None).unwrap(), CueNumber::whole(1));
+        assert_eq!(e.record(&mut empty, None, 1000.0).unwrap(), CueNumber::whole(1));
         assert_eq!(e.active(), Some(CueNumber::whole(1)));
     }
 
@@ -933,12 +968,12 @@ mod tests {
         let mut show = rig();
         show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5)]), cue(2, 0.0, &[(2, Param::INTENSITY, 1.0)]), cue(3, 0.0, &[])];
         let mut e = Engine::new();
-        assert!(e.update(&mut show, None).is_err(), "no active cue");
+        assert!(e.update(&mut show, None, 1000.0).is_err(), "no active cue");
         e.go(&show, 0.0);
-        assert!(e.update(&mut show, None).is_err(), "nothing set");
+        assert!(e.update(&mut show, None, 1000.0).is_err(), "nothing set");
         let looks: Vec<Look> = [2, 3].map(|n| tracked(&show, Some(CueNumber::whole(n)))).to_vec();
         e.programmer.insert(I1, 0.1);
-        e.update(&mut show, None).unwrap();
+        e.update(&mut show, None, 1000.0).unwrap();
         assert_eq!(at(&e, &show, 0.0, I1), 0.1);
         assert_eq!([2, 3].map(|n| tracked(&show, Some(CueNumber::whole(n)))).to_vec(), looks);
         // Delete cue 2: cue 3 still has 2 at full.
@@ -962,7 +997,7 @@ mod tests {
         let cue3 = tracked(&show, Some(CueNumber::whole(3)));
         // Channel 2 at 60% into cue 2, while cue 1 plays.
         e.programmer.insert(I2, 0.6);
-        assert_eq!(e.update(&mut show, Some(CueNumber::whole(2))).unwrap(), CueNumber::whole(2));
+        assert_eq!(e.update(&mut show, Some(CueNumber::whole(2)), 1000.0).unwrap(), CueNumber::whole(2));
         assert_eq!(show.cues[1].moves[&2][&Param::INTENSITY], 0.6);
         assert_eq!(e.active(), Some(CueNumber::whole(1)), "still on cue 1");
         assert_eq!(at(&e, &show, 0.0, I2), 0.6, "what was set stays on stage until cleared");
@@ -972,9 +1007,9 @@ mod tests {
         assert_eq!(tracked(&show, Some(CueNumber::whole(3)))[&I1], cue3[&I1]);
         // Into the active cue: on stage at once.
         e.programmer.insert(I2, 0.4);
-        e.update(&mut show, Some(CueNumber::whole(1))).unwrap();
+        e.update(&mut show, Some(CueNumber::whole(1)), 1000.0).unwrap();
         assert_eq!(at(&e, &show, 0.0, I2), 0.4);
-        assert!(e.update(&mut show, Some(CueNumber::whole(9))).is_err());
+        assert!(e.update(&mut show, Some(CueNumber::whole(9)), 1000.0).is_err());
     }
 
     #[test]
@@ -997,10 +1032,10 @@ mod tests {
         show.cues = vec![cue(1, 0.0, &[]), cue(2, 0.0, &[])];
         let mut e = Engine::new();
         e.go(&show, 0.0);
-        e.renumber(&mut show, CueNumber::whole(1), CueNumber::whole(5)).unwrap();
+        e.renumber(&mut show, CueNumber::whole(1), CueNumber::whole(5), 1000.0).unwrap();
         assert_eq!(show.cues.iter().map(|c| c.number.to_string()).collect::<Vec<_>>(), ["2", "5"]);
         assert_eq!(e.active(), Some(CueNumber::whole(5)));
-        assert!(e.renumber(&mut show, CueNumber::whole(2), CueNumber::whole(5)).is_err());
+        assert!(e.renumber(&mut show, CueNumber::whole(2), CueNumber::whole(5), 1000.0).is_err());
     }
 
     #[test]
@@ -1054,7 +1089,7 @@ mod tests {
                 _ => None,
             });
             let n = channels.max().unwrap_or(1);
-            FixtureType { key: key.into(), manufacturer: "Test".into(), model: key.into(), modes: vec![Mode { name: format!("{n} channels"), protocol: Protocol::Dmx, controls }] }
+            FixtureType { key: key.into(), manufacturer: "Test".into(), model: key.into(), modes: vec![Mode { name: format!("{n} channels"), protocol: Protocol::Dmx, controls, other: Default::default() }], other: Default::default() }
         };
         let wash = kind(
             "test/wash",
@@ -1256,21 +1291,21 @@ mod tests {
 
         // Record: a new cue after the active one, holding what is set.
         e.programmer.insert(I1, 0.1);
-        let recorded = e.record(&mut show, None).unwrap();
+        let recorded = e.record(&mut show, None, 1000.0).unwrap();
         assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after record");
         assert_eq!(e.active(), Some(recorded));
         assert_eq!(on_stage(&e, &show)[&I1], 0.1);
 
         // Update the active cue's values.
         e.programmer.insert(I2, 0.9);
-        e.update(&mut show, None).unwrap();
+        e.update(&mut show, None, 1000.0).unwrap();
         assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after update");
         assert_eq!(on_stage(&e, &show)[&I2], 0.9);
 
         // Update a cue that is not the active one, which one earlier in the
         // list tracks into only when it is active.
         e.programmer.insert(I1, 0.7);
-        e.update(&mut show, Some(CueNumber::whole(1))).unwrap();
+        e.update(&mut show, Some(CueNumber::whole(1)), 1000.0).unwrap();
         assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after updating another cue");
         e.go_to(&show, CueNumber::whole(1), 0.0);
         assert_eq!(on_stage(&e, &show)[&I1], 0.7, "cue 1 holds the update");
@@ -1292,7 +1327,7 @@ mod tests {
         assert!(!moved.is_empty());
         assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after renumbering all");
         let first = show.cues[0].number;
-        e.renumber(&mut show, first, CueNumber::whole(40)).unwrap();
+        e.renumber(&mut show, first, CueNumber::whole(40), 1000.0).unwrap();
         assert_eq!(on_stage(&e, &show), tracked(&show, e.active()), "after renumbering one");
 
         // The patch: a fixture added, one removed, a type changed to snap.
@@ -1433,7 +1468,7 @@ mod tests {
         e.go_to(&show, CueNumber::whole(20), 0.0);
         assert_kept(&e, &show, "before the edits");
         e.programmer.insert(I1, 0.123);
-        e.update(&mut show, Some(CueNumber::whole(10))).unwrap();
+        e.update(&mut show, Some(CueNumber::whole(10)), 1000.0).unwrap();
         assert_kept(&e, &show, "after an update");
         e.delete(&mut show, CueNumber::whole(15), 0.0);
         e.go_to(&show, CueNumber::whole(30), 0.0);
@@ -1461,4 +1496,122 @@ mod tests {
         assert_eq!(e.sources.borrow().as_ref().map(|s| (s.number, s.revision)), kept);
         assert_eq!(kept, Some((Some(CueNumber::whole(40)), show.revision())));
     }
+
+    /// Three cues: 1 puts channel 1 at 0.2 and 2 at 0.4; 2 takes channel 1
+    /// to 1.0 over 10 seconds; 3 takes channel 2 to 0.9.
+    fn three() -> Show {
+        let mut show = rig();
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.2), (2, Param::INTENSITY, 0.4)]), cue(2, 10.0, &[(1, Param::INTENSITY, 1.0)]), cue(3, 0.0, &[(2, Param::INTENSITY, 0.9)])];
+        show
+    }
+
+    #[test]
+    fn record_in_the_middle_of_a_fade_leaves_the_fade_and_the_stage_alone() {
+        let mut show = three();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.go(&show, 20.0);
+        // Halfway through cue 2's fade, channel 1 at 0.6, with channel 2 set by hand.
+        assert_eq!(at(&e, &show, 25.0, I1), 0.6);
+        e.programmer.insert(I2, 0.7);
+        let on_stage = e.look(&show, 25.0);
+        let n = e.record(&mut show, None, 25.0).unwrap();
+        assert_eq!(n.to_string(), "2.5");
+        assert_eq!(e.look(&show, 25.0), on_stage, "what is on stage did not move");
+        assert_eq!(e.active(), Some(CueNumber::whole(2)), "the fade's cue is still the one gone to");
+        assert!(e.is_fading(25.0) && !e.programmer.is_empty(), "the fade runs on and the programmer stays");
+        assert_eq!(at(&e, &show, 30.0, I1), 1.0, "the fade finishes");
+        // The new cue is where the fade is going, with the programmer on it.
+        let recorded = tracked(&show, Some(n));
+        assert_eq!((recorded[&I1], recorded[&I2]), (1.0, 0.7));
+        assert_eq!(tracked(&show, Some(CueNumber::whole(3)))[&I2], 0.9, "cue 3 keeps its look");
+        // GO plays it.
+        assert_eq!(e.go(&show, 31.0), Some(n));
+    }
+
+    #[test]
+    fn update_in_the_middle_of_a_fade_does_not_end_it() {
+        let mut show = three();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.go(&show, 20.0);
+        e.programmer.insert(I2, 0.7);
+        let on_stage = e.look(&show, 25.0);
+        e.update(&mut show, None, 25.0).unwrap();
+        assert_eq!(show.cues[1].moves[&2][&Param::INTENSITY], 0.7, "the active cue has the value");
+        assert_eq!(e.look(&show, 25.0), on_stage);
+        assert!(e.is_fading(25.0) && !e.programmer.is_empty());
+        // Finished, with nothing in motion, it is the cue's own and the programmer clears.
+        e.update(&mut show, None, 40.0).unwrap();
+        assert!(e.programmer.is_empty());
+    }
+
+    #[test]
+    fn record_after_the_active_cue_was_deleted_keeps_the_held_look() {
+        let mut show = three();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.go(&show, 20.0);
+        // Cue 2 is deleted while it is half way: its look is held on stage.
+        e.delete(&mut show, CueNumber::whole(2), 25.0);
+        assert_eq!(e.active(), Some(CueNumber::whole(1)));
+        assert_eq!(at(&e, &show, 25.0, I1), 0.6);
+        e.programmer.insert(I2, 0.7);
+        let on_stage = e.look(&show, 26.0);
+        let n = e.record(&mut show, None, 26.0).unwrap();
+        assert_eq!(n.to_string(), "2", "between 1 and 3");
+        assert_eq!(e.look(&show, 26.0), on_stage, "the stage is what was held, not cue 1");
+        assert_eq!(e.active(), Some(n));
+        assert!(e.programmer.is_empty());
+        let recorded = tracked(&show, Some(n));
+        assert_eq!((recorded[&I1], recorded[&I2]), (0.6, 0.7), "the held look is in the cue");
+        assert_eq!(tracked(&show, Some(CueNumber::whole(3)))[&I2], 0.9, "cue 3 keeps its look");
+        // Once recorded the look is a cue's: it holds up when the stage is asked later.
+        assert_eq!(at(&e, &show, 60.0, I1), 0.6);
+    }
+
+    #[test]
+    fn update_while_a_look_is_held_keeps_it() {
+        let mut show = three();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.go(&show, 20.0);
+        e.delete(&mut show, CueNumber::whole(2), 25.0);
+        e.programmer.insert(I2, 0.7);
+        let on_stage = e.look(&show, 26.0);
+        e.update(&mut show, None, 26.0).unwrap();
+        assert_eq!(e.look(&show, 26.0), on_stage);
+        assert_eq!(show.cues[0].moves[&2][&Param::INTENSITY], 0.7);
+        assert!(!e.programmer.is_empty() && at(&e, &show, 60.0, I1) == 0.6, "still held");
+    }
+
+    #[test]
+    fn renumbering_a_cue_across_the_active_one_does_not_jump_the_live_look() {
+        let mut show = three();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.go(&show, 20.0);
+        e.go(&show, 40.0);
+        let on_stage = e.look(&show, 40.0);
+        assert_eq!((on_stage[&I1], on_stage[&I2]), (1.0, 0.9));
+        // Cue 1 (which sets channel 2 to 0.4) moved past the active cue 3.
+        e.renumber(&mut show, CueNumber::whole(1), CueNumber::whole(4), 40.0).unwrap();
+        assert_eq!(show.cues.iter().map(|c| c.number.to_string()).collect::<Vec<_>>(), ["2", "3", "4"]);
+        assert_eq!(e.look(&show, 40.0), on_stage, "the stage did not jump");
+        assert_eq!(e.look(&show, 100.0), on_stage, "and stays until the next GO");
+        assert_eq!(e.active(), Some(CueNumber::whole(3)));
+        assert_eq!(e.go(&show, 101.0), Some(CueNumber::whole(4)));
+        // Not across it: nothing is held, and the look is the cues' own.
+        let mut show = three();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.go(&show, 20.0);
+        e.renumber(&mut show, CueNumber::whole(3), CueNumber::whole(5), 40.0).unwrap();
+        assert!(e.hold.is_none());
+        // The active cue itself moved across another cue.
+        e.renumber(&mut show, CueNumber::whole(2), CueNumber::whole(6), 40.0).unwrap();
+        assert_eq!(e.active(), Some(CueNumber::whole(6)));
+        assert_eq!(at(&e, &show, 40.0, I1), 1.0, "its look at the moment, held");
+    }
 }
+

@@ -209,9 +209,13 @@ impl Console {
         cx.on_app_quit(|this, cx| {
             this.keep_stage(true);
             // A save under way gets what time the app allows to finish.
+            // So does the working show's writer: an edit just before
+            // quitting is on disk before the process ends.
+            // And the writers of the other kept files.
+            let writes: Vec<_> = [this.doc.writes(), this.remote.writes(), this.remembered.writes()].into_iter().flatten().collect();
             let (busy, executor) = (this.saves.busy.clone(), cx.background_executor().clone());
             async move {
-                while busy.load(std::sync::atomic::Ordering::Acquire) {
+                while busy.load(std::sync::atomic::Ordering::Acquire) || writes.iter().any(|w| !w.idle()) {
                     executor.timer(std::time::Duration::from_millis(5)).await;
                 }
             }
@@ -271,6 +275,8 @@ impl Console {
         console.refresh_ports(cx);
         console.output.set_hue_bridges(&console.bridges.paired);
         console.load_show(show);
+        let problems = [console.doc.problem.take(), console.remembered.problem.take(), console.remote.set_aside.take(), console.bridges.problem.take()];
+        problems.into_iter().for_each(|problem| console.report(problem));
         if let Some(stage) = stage {
             console.playing(|c| c.engine = Engine::restore(&c.show, stage));
         }
@@ -294,6 +300,8 @@ impl Console {
 
     /// Put a show in place, with nothing active and nothing set.
     fn load_show(&mut self, show: Show) {
+        // The new show's OSC and MIDI fixtures are sent their values afresh.
+        self.output.forget_fixtures();
         self.playing(|c| {
             c.show = show.into();
             c.engine = Engine::new();
@@ -383,6 +391,16 @@ impl Console {
         if self.show.cues.iter().any(|c| c.number == number) {
             self.notice = crate::playback::fire(&self.show, &self.output, number);
         }
+    }
+
+    /// Say that a file kept from last time was set aside, after any other
+    /// that was: each is a file the operator may want back.
+    pub fn report(&mut self, problem: Option<String>) {
+        let Some(problem) = problem else { return };
+        self.notice = Some(match self.notice.take() {
+            Some((before, true)) => (format!("{before}; {problem}"), true),
+            _ => (problem, true),
+        });
     }
 
     pub(super) fn set_notice(&mut self, text: impl Into<String>, error: bool) {

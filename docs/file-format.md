@@ -67,6 +67,19 @@ or shape; adding an optional key does not change it. A show from a newer
 version is refused before anything else in it is read. A section without
 one is version 1.
 
+A show that is read is checked first (`Show::checked`). It is refused,
+naming what is wrong, when a DMX fixture has a universe outside 1 to
+63999 or an address outside 1 to 512, a MIDI fixture a channel outside 1
+to 16, two fixtures one channel number, or a fixture type fails its own
+check (such as a DMX channel outside 1 to 512). A `usb_universe` outside
+1 to 63999 becomes 1, an `msc_device` above 127 becomes 127, a negative or
+non-numeric `fade` becomes 0, a `follow` like that is dropped, and a
+level that is not a number is dropped; each is logged. A fixture that
+runs past address 512 is kept: the channels past 512 are not sent. The
+same checks apply to the working show kept between launches; one that
+fails is set aside as `working.rejected.json` (`working.rejected-2.json`
+when that name is taken) and the console starts empty, saying so.
+
 ### `output`
 
 | Key | Meaning |

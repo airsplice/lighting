@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(clip.parse_typed("full"), None, "a clip number is not a level of light");
         assert!(clip.snaps() && !dimmer.snaps());
         let mut gobo = Control::dmx("Gobo", Attribute::Gobo, vec![1, 2]);
-        gobo.ranges = vec![Span { from: 0, to: 32767, label: "Open".into() }, Span { from: 32768, to: 65535, label: "Stars".into() }];
+        gobo.ranges = vec![Span { from: 0, to: 32767, label: "Open".into(), other: Default::default() }, Span { from: 32768, to: 65535, label: "Stars".into(), other: Default::default() }];
         let gobo = Info::of(&gobo);
         assert!(gobo.is_level(), "named ranges are set as levels");
         assert_eq!((gobo.format(1.0), gobo.range_of(0.9).unwrap().label.as_str()), ("65535".into(), "Stars"));

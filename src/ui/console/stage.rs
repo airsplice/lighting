@@ -3,12 +3,15 @@
 //! and Blackout. Whether to, is this computer's to choose; it is kept, with
 //! the stage, beside the working show (`stage.json`).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use airsplice_file::store::Store;
 use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::engine::Stage;
+use crate::kept::{self, Busy, Keeper};
 
 /// How often the stage is written while it changes (a fader being moved).
 const EVERY: Duration = Duration::from_secs(1);
@@ -27,41 +30,47 @@ impl Default for Kept {
 }
 
 pub struct Remembered {
-    /// Where it is kept; none in tests that keep nothing.
-    store: Option<PathBuf>,
+    /// The thread that keeps it; none in tests that keep nothing.
+    keeper: Option<Keeper<Kept>>,
     /// Whether the stage is brought back.
     pub on: bool,
-    /// The stage as last written, and when.
+    /// The stage as last handed over to be written, and when.
     kept: Stage,
     at: Option<Instant>,
+    /// Why the stage kept last time was not used, for the notice.
+    pub problem: Option<String>,
 }
 
 impl Remembered {
     /// What is kept beside the working show at `store`, and the stage to
-    /// bring back, if it is to be.
+    /// bring back, if it is to be. A file that cannot be read is set aside
+    /// and the console starts dark.
     pub fn open(store: Option<&Path>) -> (Self, Option<Stage>) {
-        let store = store.and_then(Path::parent).map(|d| d.join("stage.json"));
-        let kept: Kept = store
-            .as_deref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice(&b).map_err(|e| log::warn!("ignoring the unreadable stage: {e}")).ok())
-            .unwrap_or_default();
-        (Remembered { store, on: kept.remember, kept: kept.stage.clone(), at: None }, kept.remember.then_some(kept.stage))
+        let store = store.and_then(Path::parent).map(|d| Store::new(d.join("stage.json"), kept::VERSION));
+        let (kept, problem): (Kept, _) = store.as_ref().map_or_else(Default::default, |store| kept::read(store.load(), "The stage kept from last time"));
+        let keeper = store.map(|store| Keeper::start("stage", store));
+        (Remembered { keeper, on: kept.remember, kept: kept.stage.clone(), at: None, problem }, kept.remember.then_some(kept.stage))
     }
 
+    /// Hand the stage to the writer's thread: a fader being moved does not
+    /// wait for the file.
     fn write(&mut self, stage: Stage) {
         (self.kept, self.at) = (stage, Some(Instant::now()));
-        let Some(path) = &self.store else { return };
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&Kept { remember: self.on, stage: self.kept.clone() })?)?;
-            std::fs::rename(&tmp, path)
-        };
-        if let Err(e) = write() {
-            log::warn!("could not keep the stage at {}: {e}", path.display());
+        if let Some(keeper) = &self.keeper {
+            keeper.keep(Kept { remember: self.on, stage: self.kept.clone() });
+        }
+    }
+
+    /// What the writer is doing, to wait for it at quit.
+    pub fn writes(&self) -> Option<Arc<dyn Busy>> {
+        self.keeper.as_ref().map(Keeper::writes)
+    }
+
+    /// Wait until what was handed over is written.
+    #[cfg(test)]
+    pub fn flush(&self) {
+        if let Some(keeper) = &self.keeper {
+            keeper.flush();
         }
     }
 }

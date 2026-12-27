@@ -78,6 +78,23 @@ impl AddForm {
     }
 }
 
+/// The names of a type's modes or of a mode's controls, in order.
+fn names<T>(of: &[T], name: impl Fn(&T) -> &String) -> Vec<&str> {
+    of.iter().map(|t| name(t).as_str()).collect()
+}
+
+/// The names that changed between two lists of the same things, old then
+/// new. A name counts as changed only when the lists are the same length
+/// and it is in the same place, gone from the new list, with a name in its
+/// place the old list did not have. So taking one out, adding one or moving
+/// one renames nothing: what was called Red is still Red.
+fn renamed<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(&'a str, &'a str)> {
+    if before.len() != after.len() {
+        return Vec::new();
+    }
+    before.iter().zip(after).filter(|(b, a)| !after.contains(b) && !before.contains(a)).map(|(b, a)| (*b, *a)).collect()
+}
+
 /// A fixture type being made or changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypeEditor {
@@ -116,7 +133,7 @@ pub fn new_control(protocol: Speaks, controls: &[Control]) -> Control {
         // Not made by hand (`Speaks::EDITABLE`).
         Speaks::Hue => Address::Hue(airsplice_fixture::hue::Hue::Brightness),
     };
-    Control { name: format!("Control {n}"), attribute: Attribute::Other, address, default: 0, ranges: Vec::new() }
+    Control { name: format!("Control {n}"), attribute: Attribute::Other, address, default: 0, ranges: Vec::new(), other: Default::default() }
 }
 
 /// A mode's controls moved to `protocol`, each with an address in it,
@@ -150,6 +167,10 @@ pub fn mode_label(m: &Mode) -> String {
 pub fn fixtures_dir(store: Option<&Path>) -> Option<PathBuf> {
     Some(store?.parent()?.join("fixtures"))
 }
+
+/// GDTF files read and converted: each with what it came from, and the type
+/// and what could not be kept, or why it could not be read.
+type Converted = Vec<(PathBuf, Result<(FixtureType, Vec<String>), String>)>;
 
 impl Console {
     pub(super) fn new_library(store: Option<&Path>) -> Library {
@@ -271,17 +292,29 @@ impl Console {
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import".into()) });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update(cx, |this, cx| this.import_gdtf_files(&paths, cx));
+                // Reading and converting the files is the slow part, and
+                // is done off the UI thread; only keeping them is not.
+                let converted = cx.background_executor().spawn(async move { Self::read_gdtf_files(&paths) }).await;
+                let _ = this.update(cx, |this, cx| this.keep_gdtf_files(converted, cx));
             }
         })
         .detach();
     }
 
-    pub(in crate::ui) fn import_gdtf_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    fn read_gdtf_files(paths: &[PathBuf]) -> Converted {
+        paths.iter().map(|p| (p.clone(), Library::read_gdtf(p))).collect()
+    }
+
+    fn keep_gdtf_files(&mut self, converted: Converted, cx: &mut Context<Self>) {
         let mut problems = Vec::new();
         let mut last = None;
-        for p in paths {
-            match self.library.import_gdtf(p) {
+        for (p, result) in converted {
+            let key = result.and_then(|(t, dropped)| {
+                let key = t.key.clone();
+                self.library.save(t)?;
+                Ok((key, dropped))
+            });
+            match key {
                 Ok((key, dropped)) => {
                     problems.extend(dropped);
                     last = Some(key);
@@ -314,7 +347,8 @@ impl Console {
                 key,
                 manufacturer: String::new(),
                 model: "New fixture".into(),
-                modes: vec![Mode { name: "Standard".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Intensity", Attribute::Intensity, vec![1])] }],
+                modes: vec![Mode { name: "Standard".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Intensity", Attribute::Intensity, vec![1])], other: Default::default() }],
+                other: Default::default(),
             },
         };
         self.editor = Some(TypeEditor { t, original: source.clone(), replaces: replaces.then(|| from.map(String::from)).flatten(), mode: 0, open: None });
@@ -364,8 +398,9 @@ impl Console {
     }
 
     /// Keep the type being edited: in the library, and in the show if it is
-    /// patched. Its fixtures keep their mode if it still has it, else take
-    /// the first; cue values follow controls that were renamed.
+    /// patched. Its fixtures keep their mode if it still has it or it was
+    /// renamed, else take the first; cue values follow controls that were
+    /// renamed, and stay where they are when one was added, removed or moved.
     pub(in crate::ui) fn save_fixture_type(&mut self, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         let Some(e) = self.editor.clone() else { return };
@@ -385,14 +420,17 @@ impl Console {
             let first = e.t.modes[0].name.clone();
             let mut renames: Vec<(u32, Param, Param)> = Vec::new();
             for f in self.show.patch.iter_mut().filter(|f| moved.contains(&f.channel)) {
-                // Controls renamed, matched by their place in the mode.
                 let before = e.original.as_ref().and_then(|o| o.mode(&f.mode));
-                let after = e.t.mode(&f.mode);
-                if let (Some(b), Some(a)) = (before, after) {
-                    for (cb, ca) in b.controls.iter().zip(&a.controls) {
-                        if cb.name != ca.name {
-                            renames.push((f.channel, Param::named(&cb.name), Param::named(&ca.name)));
-                        }
+                // A fixture follows its mode through a rename.
+                if e.t.mode(&f.mode).is_none()
+                    && let Some(o) = &e.original
+                    && let Some((_, to)) = renamed(&names(&o.modes, |m| &m.name), &names(&e.t.modes, |m| &m.name)).into_iter().find(|(from, _)| *from == f.mode)
+                {
+                    f.mode = to.to_owned();
+                }
+                if let (Some(b), Some(a)) = (before, e.t.mode(&f.mode)) {
+                    for (from, to) in renamed(&names(&b.controls, |c| &c.name), &names(&a.controls, |c| &c.name)) {
+                        renames.push((f.channel, Param::named(from), Param::named(to)));
                     }
                 }
                 f.type_key = e.t.key.clone();
@@ -400,19 +438,17 @@ impl Console {
                     f.mode = first.clone();
                 }
             }
+            // Every value is taken out before any is put back, so one
+            // rename can never land on another's.
             for cue in &mut self.show.cues {
-                for (channel, from, to) in &renames {
-                    if let Some(levels) = cue.moves.get_mut(channel)
-                        && let Some(v) = levels.remove(from)
-                    {
-                        levels.insert(*to, v);
-                    }
+                let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some((*channel, *to, cue.moves.get_mut(channel)?.remove(from)?))).collect();
+                for (channel, to, v) in taken {
+                    cue.moves.entry(channel).or_default().insert(to, v);
                 }
             }
-            for (channel, from, to) in &renames {
-                if let Some(v) = self.engine.programmer.remove(&(*channel, *from)) {
-                    self.engine.programmer.insert((*channel, *to), v);
-                }
+            let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some(((*channel, *to), self.engine.programmer.remove(&(*channel, *from))?))).collect();
+            for (key, v) in taken {
+                self.engine.programmer.insert(key, v);
             }
             self.show.put_type(e.t.clone());
             self.show.drop_unused_types();
@@ -443,7 +479,7 @@ impl Console {
         self.edit(cx, |e| {
             let protocol = e.t.modes.get(e.mode).map_or(Speaks::Dmx, |m| m.protocol);
             let n = e.t.modes.len() + 1;
-            e.t.modes.push(Mode { name: format!("Mode {n}"), protocol, controls: vec![new_control(protocol, &[])] });
+            e.t.modes.push(Mode { name: format!("Mode {n}"), protocol, controls: vec![new_control(protocol, &[])], other: Default::default() });
             e.mode = e.t.modes.len() - 1;
             e.open = None;
         });
@@ -527,7 +563,7 @@ impl Console {
         self.edit(cx, |e| {
             if let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) {
                 let from = control.ranges.last().map_or(0, |r| (r.to + 1).min(control.steps()));
-                control.ranges.push(Range { from, to: control.steps(), label: String::new() });
+                control.ranges.push(Range { from, to: control.steps(), label: String::new(), other: Default::default() });
                 e.open = Some(c);
             }
         });
@@ -706,12 +742,28 @@ mod tests {
         let a = new_control(Speaks::Dmx, &[]);
         let b = new_control(Speaks::Dmx, &[Control::dmx("A", Attribute::Pan, vec![1, 2])]);
         assert_eq!((a.address, b.address), (Address::Dmx(vec![1]), Address::Dmx(vec![3])));
-        let mut m = Mode { name: "M".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Dim", Attribute::Intensity, vec![1])] };
+        let mut m = Mode { name: "M".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Dim", Attribute::Intensity, vec![1])], other: Default::default() };
         to_protocol(&mut m, Speaks::Midi);
         assert_eq!((m.controls[0].name.as_str(), m.controls[0].attribute), ("Dim", Attribute::Intensity), "keeps its name and what it does");
         assert_eq!(m.controls[0].address, Address::Midi(Midi::Cc(1)));
         assert!(m.problem().is_none());
         assert_eq!(mode_label(&m), "M (MIDI)");
         assert_eq!(fixtures_dir(Some(Path::new("/c/airsplice-lighting/working.airsplice"))), Some(PathBuf::from("/c/airsplice-lighting/fixtures")));
+    }
+
+    #[test]
+    fn only_a_name_changed_in_place_is_a_rename() {
+        let was = ["Intensity", "Red", "Green", "Blue"];
+        assert_eq!(renamed(&was, &["Dimmer", "Red", "Green", "Blue"]), [("Intensity", "Dimmer")]);
+        assert_eq!(renamed(&was, &["Level", "R", "Green", "Blue"]), [("Intensity", "Level"), ("Red", "R")]);
+        // One taken out: the rest moved up a place and are who they were.
+        assert_eq!(renamed(&was, &["Red", "Green", "Blue"]), []);
+        // One added, at either end.
+        assert_eq!(renamed(&was, &["Intensity", "Red", "Green", "Blue", "White"]), []);
+        // Moved about, and two that swapped names.
+        assert_eq!(renamed(&was, &["Red", "Intensity", "Green", "Blue"]), []);
+        // One taken out and another added in the same edit: Intensity is
+        // not Red, and Blue is not White.
+        assert_eq!(renamed(&was, &["Red", "Green", "Blue", "White"]), []);
     }
 }

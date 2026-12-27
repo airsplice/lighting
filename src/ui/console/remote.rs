@@ -3,22 +3,31 @@
 //! so a remote's GO does not wait for the window. See [`crate::remote`] for
 //! the addresses.
 
+use std::sync::Arc;
+
+use airsplice_file::store::Store;
+
 use super::*;
+use crate::kept::{self, Busy, Keeper};
 use crate::remote::{Commands, Listener, Settings};
 
 pub struct Remote {
-    /// Where the settings are kept; none in tests that keep nothing.
-    store: Option<PathBuf>,
+    /// The thread that keeps the settings; none in tests that keep nothing.
+    keeper: Option<Keeper<Settings>>,
     pub settings: Settings,
     listener: Option<Listener>,
     /// Why it is not listening though asked to.
     pub problem: Option<String>,
+    /// Why the settings kept last time were not used, for the notice.
+    pub set_aside: Option<String>,
 }
 
 impl Remote {
     pub fn open(store: Option<&Path>) -> Remote {
-        let store = Settings::path(store);
-        let mut remote = Remote { settings: Settings::open(store.as_deref()), store, listener: None, problem: None };
+        let store = Settings::path(store).map(|path| Store::new(path, kept::VERSION));
+        let (settings, set_aside) = store.as_ref().map_or_else(Default::default, Settings::open);
+        let keeper = store.map(|store| Keeper::start("remote-settings", store));
+        let mut remote = Remote { keeper, settings, listener: None, problem: None, set_aside };
         remote.restart();
         remote
     }
@@ -36,11 +45,23 @@ impl Remote {
         }
     }
 
+    /// Keep the settings, on their writer's thread.
     fn save(&self) {
-        if let Some(path) = &self.store
-            && let Err(e) = self.settings.save(path)
-        {
-            log::warn!("could not keep the remote settings at {}: {e}", path.display());
+        if let Some(keeper) = &self.keeper {
+            keeper.keep(self.settings.clone());
+        }
+    }
+
+    /// What the writer is doing, to wait for it at quit.
+    pub fn writes(&self) -> Option<Arc<dyn Busy>> {
+        self.keeper.as_ref().map(Keeper::writes)
+    }
+
+    /// Wait until what was handed over is written.
+    #[cfg(test)]
+    pub fn flush(&self) {
+        if let Some(keeper) = &self.keeper {
+            keeper.flush();
         }
     }
 

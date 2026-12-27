@@ -61,7 +61,10 @@ impl Console {
             return;
         }
         let after = self.cue_selected.filter(|n| self.show.cues.iter().any(|c| c.number == *n));
-        match self.playing(|c| c.engine.record(&mut c.show, after)) {
+        match self.playing(|c| {
+            let now = c.now();
+            c.engine.record(&mut c.show, after, now)
+        }) {
             Ok(n) => {
                 self.cue_selected = Some(n);
                 self.set_notice(self.stored_notice("Recorded", n), false);
@@ -85,7 +88,10 @@ impl Console {
             return;
         }
         let target = self.update_target();
-        match self.playing(|c| c.engine.update(&mut c.show, target)) {
+        match self.playing(|c| {
+            let now = c.now();
+            c.engine.update(&mut c.show, target, now)
+        }) {
             Ok(n) => self.set_notice(self.stored_notice("Updated", n), false),
             Err(e) => self.set_notice(e.to_string(), true),
         }
