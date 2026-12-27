@@ -30,6 +30,12 @@ fn the_working_show_is_kept_between_launches(cx: &mut gpui::TestAppContext) {
     cx.simulate_prompt_answer("Replace");
     cx.run_until_parked();
     assert!(view.read_with(cx, |c, _| c.show.patch.is_empty()));
+    // The writers of the console's own files are done with the folder.
+    view.read_with(cx, |c, _| {
+        c.doc.flush();
+        c.remote.flush();
+        c.remembered.flush();
+    });
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -57,6 +57,14 @@ impl Remote {
         self.keeper.as_ref().map(Keeper::writes)
     }
 
+    /// Wait until what was handed over is written.
+    #[cfg(test)]
+    pub fn flush(&self) {
+        if let Some(keeper) = &self.keeper {
+            keeper.flush();
+        }
+    }
+
     /// What is heard, while listening, for playback to carry out.
     pub fn commands(&self) -> Option<Commands> {
         self.listener.as_ref().map(Listener::commands)
