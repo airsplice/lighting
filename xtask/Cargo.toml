@@ -7,4 +7,4 @@ publish = false
 [dependencies]
 # Draws the icons from assets/icon.svg and packages the app, as every
 # Airsplice tool does.
-airsplice-package = { git = "https://github.com/airsplice/common", branch = "gpui-and-packaging" }
+airsplice-package = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }

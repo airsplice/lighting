@@ -54,12 +54,12 @@ dependencies = [
 [[package]]
 name = "airsplice-dmx"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 
 [[package]]
 name = "airsplice-file"
 version = "0.3.0"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "airsplice-memory",
  "serde",
@@ -70,7 +70,7 @@ dependencies = [
 [[package]]
 name = "airsplice-fixture"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "miniz_oxide 0.8.9",
  "roxmltree",
@@ -112,12 +112,12 @@ dependencies = [
 [[package]]
 name = "airsplice-memory"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 
 [[package]]
 name = "airsplice-midi"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "alsa",
  "core-foundation-sys",
@@ -129,7 +129,7 @@ dependencies = [
 [[package]]
 name = "airsplice-package"
 version = "0.3.0"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "resvg",
 ]
@@ -137,7 +137,7 @@ dependencies = [
 [[package]]
 name = "airsplice-remote"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "rosc",
 ]
@@ -145,7 +145,7 @@ dependencies = [
 [[package]]
 name = "airsplice-ui"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "anyhow",
  "gpui",
@@ -788,7 +788,7 @@ dependencies = [
 [[package]]
 name = "blade-graphics"
 version = "0.7.1"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "ash",
  "ash-window",
@@ -2432,7 +2432,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "anyhow",
  "as-raw-xcb-connection",
@@ -7358,7 +7358,7 @@ dependencies = [
 [[package]]
 name = "xattr"
 version = "0.2.3"
-source = "git+https://github.com/airsplice/common?branch=gpui-and-packaging#67a4311e5f47496775ed55d2c2a1d8113dc24cba"
+source = "git+https://github.com/airsplice/common?tag=v0.3.0#6c92fae69facc38e612d74243f6297dba00fc435"
 dependencies = [
  "libc",
 ]
