@@ -368,6 +368,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Why the types made here are not kept through
+    /// `airsplice_file::store::Store`, as the console's other files are: a
+    /// type keeps every key it does not know, at the top as well, and the
+    /// store takes a top-level `version` key as its own.
+    #[test]
+    fn a_types_own_version_key_is_kept_which_the_shared_store_would_take() {
+        use airsplice_file::store::{Loaded, Store};
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-type-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut t = builtin().remove(0);
+        t.key = "own/0000beef".into();
+        t.other.insert("version".into(), serde_json::json!("2.1"));
+        t.modes[0].other.insert("dali".into(), serde_json::json!({"address": 4}));
+        let path = dir.join(file_name(&t.key));
+        // The library reads it and writes it back with both.
+        std::fs::write(&path, serde_json::to_vec(&t).unwrap()).unwrap();
+        let mut lib = Library::with_ofl(Some(dir.clone()), Ofl::default());
+        assert_eq!(lib.get(&t.key).as_ref(), Some(&t));
+        lib.save(t.clone()).unwrap();
+        assert_eq!(Library::with_ofl(Some(dir.clone()), Ofl::default()).get(&t.key), Some(t.clone()));
+        // The store reads the type's key as the file's version and sets the
+        // file aside, and will not write a type that has one.
+        let store = Store::new(&path, 1);
+        assert!(matches!(store.load::<FixtureType>(), Loaded::SetAside(_)), "the store took the type's version for its own");
+        assert!(store.save(&t).is_err(), "the store refuses a document with a version key of its own");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_search_does_not_wait_for_the_open_fixture_library() {
         let ofl = Ofl::default();

@@ -155,8 +155,18 @@ opens. `hue.json` holds the bridges' keys, so its store is a private one: the
 file is readable by this user alone. The bare list it was before is still
 read (`hue::read`). The fixture types in
 `fixtures/` are not kept this way: each is a fixture type as
-airsplice-fixture reads it, which keeps keys it does not know, so a
-`version` key there would be the type's own.
+airsplice-fixture reads it, which keeps keys it does not know at every
+level, the top included, so a `version` key there is the type's own. The
+store cannot carry such a document as it is: `Store::load` takes a
+top-level `version` as the file's (a string sets the file aside, a number
+above 1 sets it aside as newer), and `Store::save` refuses a document that
+has one. What the store would need is a way to keep its version somewhere
+a document's own keys cannot be, such as a key name chosen by the caller
+or an envelope around the document; and, since a set-aside type is
+renamed to `<key>.rejected.json` in the same folder, the library would
+have to skip those names when it lists the folder. The test
+`a_types_own_version_key_is_kept_which_the_shared_store_would_take`
+holds both behaviours.
 
 The models need no window: their tests are plain unit tests. What acts
 across the show, the engine and the models is `impl Console`, one module
