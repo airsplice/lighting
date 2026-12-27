@@ -51,7 +51,7 @@ Rules that hold the layers apart:
 | `hue` | one for each paired Philips Hue bridge: lists its lights and entertainment areas, sends one light at a time its latest state, at most ten a second, and starts, watches and stops the stream |
 | `hue stream` | while a bridge is streamed to: sends its entertainment area's lights their states 50 times a second |
 | `remote-osc` | while remote control is on: reads OSC from its UDP port and queues the commands, which the DMX thread carries out |
-| `fixture-types` | started at the first type made, changed or deleted here: writes and deletes the files in `fixtures/` in the order asked, each to a temporary file of its own, synced, then renamed into place. A write that fails is said in the status bar at the next tick; quitting waits for what is left |
+| `fixture-types` | started at the first type made, changed or deleted here: writes and deletes the files in `fixtures/` in the order asked, through the store: each to a temporary file, synced, then renamed into place. A write that fails is said in the status bar at the next tick; quitting waits for what is left |
 | `fixture-library` | once, at launch: reads the Open Fixture Library that ships with the console. A library search before it is done finds the console's own types and the ones made here, and is made again when it is |
 | `hue pairing` | while pairing: asks the bridge for a key each second until its button is pressed |
 
@@ -159,7 +159,7 @@ them:
 
 **Kept files, `kept`.** What the console keeps for itself beside the
 working show is read and written through `airsplice_file::store::Store`
-at version 1: `working.json`, `stage.json`, `remote.json` and `sacn.json`.
+at version 1: `working.json`, `stage.json`, `remote.json`, `sacn.json` and the fixture types in `fixtures/`.
 A file with no `version` key is version 1. A file that cannot be read,
 names a newer version, or (the working show) fails `Show::checked` is set
 aside as `<name>.rejected.json` and its notice goes to the status bar
@@ -169,19 +169,14 @@ renamed, on a `kept::Keeper` thread that writes the newest document only;
 opens. `hue.json` holds the bridges' keys, so its store is a private one: the
 file is readable by this user alone. The bare list it was before is still
 read (`hue::read`). The fixture types in
-`fixtures/` are not kept this way: each is a fixture type as
-airsplice-fixture reads it, which keeps keys it does not know at every
-level, the top included, so a `version` key there is the type's own. The
-store cannot carry such a document as it is: `Store::load` takes a
-top-level `version` as the file's (a string sets the file aside, a number
-above 1 sets it aside as newer), and `Store::save` refuses a document that
-has one. What the store would need is a way to keep its version somewhere
-a document's own keys cannot be, such as a key name chosen by the caller
-or an envelope around the document; and, since a set-aside type is
-renamed to `<key>.rejected.json` in the same folder, the library would
-have to skip those names when it lists the folder. The test
-`a_types_own_version_key_is_kept_which_the_shared_store_would_take`
-holds both behaviours.
+`fixtures/` are kept this way too, one file each, with one difference: a
+type keeps every key it does not know, a `version` of its own among them,
+so their store keeps its version under `kept_version` (`Store::keyed`), and
+the type drops that key when it is read. A file from before, with no
+`kept_version`, is version 1. One that cannot be read or is from a newer
+version is set aside as `<name>.rejected.json` and said in the status bar;
+listing the folder skips set-aside names. They are written on the
+`fixture-types` thread.
 
 The models need no window: their tests are plain unit tests. What acts
 across the show, the engine and the models is `impl Console`, one module

@@ -250,6 +250,8 @@ impl Console {
         console.load_show(show);
         let problems = [console.doc.problem.take(), console.remembered.problem.take(), console.remote.set_aside.take(), console.bridges.problem.take()];
         problems.into_iter().for_each(|problem| console.desk.report(problem));
+        // Fixture types set aside, after the files above.
+        console.library.take_problems().into_iter().for_each(|problem| console.desk.report(Some(problem)));
         if let Some(stage) = stage {
             console.playing(|c| c.desk.engine = Engine::restore(&c.desk.show, stage));
         }

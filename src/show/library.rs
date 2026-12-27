@@ -2,13 +2,17 @@
 //! before there was a library refer to), the Open Fixture Library that
 //! ships with it, and types made in the fixture editor or imported from
 //! GDTF files on this computer, kept one JSON file each in the fixtures
-//! folder beside the working show.
+//! folder beside the working show, through `airsplice_file::store::Store`
+//! as the console's other kept files are. A type keeps every key it does
+//! not know, a `version` of its own among them, so the store keeps its
+//! version under `kept_version` (`VERSION_KEY`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use airsplice_file::store::Loaded;
 use airsplice_fixture::hue::Hue as Part;
 use airsplice_fixture::{Address, Attribute, Control, FixtureType, Mode, Protocol, Range, gdtf, library};
 
@@ -165,9 +169,26 @@ fn shipped() -> Ofl {
         .clone()
 }
 
+/// The key a type's file keeps the store's version under: not `version`,
+/// which may be the type's own.
+pub const VERSION_KEY: &str = "kept_version";
+
+/// The store a type's file is kept through.
+fn store(path: &Path) -> airsplice_file::store::Store {
+    airsplice_file::store::Store::new(path, crate::kept::VERSION).keyed(VERSION_KEY)
+}
+
+/// A type's file, as the store reads it: the store's key is dropped, so it
+/// is not kept as a key the type does not know and written twice.
+fn read_type(_version: u64, bytes: &[u8]) -> Result<FixtureType, String> {
+    let mut t: FixtureType = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    t.other.remove(VERSION_KEY);
+    Ok(t)
+}
+
 /// What the fixture types' writer is asked to do, in order.
 enum Write {
-    Save(PathBuf, Vec<u8>),
+    Save(PathBuf, Box<FixtureType>),
     Delete(PathBuf),
 }
 
@@ -190,29 +211,6 @@ impl crate::kept::Busy for Writes {
     }
 }
 
-/// Write `bytes` to `path` so a crash leaves the old file or the new one:
-/// to a temporary file of its own beside it, synced, then renamed into
-/// place, and the folder synced so the rename is kept too.
-fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().map_or_else(Default::default, |n| n.to_string_lossy()), std::process::id()));
-    let written = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written?;
-    #[cfg(unix)]
-    std::fs::File::open(dir)?.sync_all()?;
-    Ok(())
-}
-
 /// The writer of the types made here: a thread, started at the first
 /// write, that writes and deletes their files in the order asked, so the
 /// window never waits for a sync.
@@ -229,7 +227,7 @@ impl Writer {
             let started = std::thread::Builder::new().name("fixture-types".into()).spawn(move || {
                 for write in take {
                     let (path, done) = match &write {
-                        Write::Save(path, bytes) => (path, write_whole(path, bytes)),
+                        Write::Save(path, t) => (path, store(path).save(&**t)),
                         Write::Delete(path) => (path, std::fs::remove_file(path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })),
                     };
                     if let Err(e) = done {
@@ -251,8 +249,8 @@ impl Writer {
         };
         // No thread: written here rather than not at all.
         if let Some(write) = unsent {
-            if let Write::Save(path, bytes) = write
-                && let Err(e) = write_whole(&path, &bytes)
+            if let Write::Save(path, t) = write
+                && let Err(e) = store(&path).save(&*t)
             {
                 self.writes.problems.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!("The fixture type {} was not kept: {e}", path.display()));
             }
@@ -282,20 +280,29 @@ impl Library {
     /// `new`, with the Open Fixture Library from `ofl` once it is there.
     fn with_ofl(dir: Option<PathBuf>, ofl: Ofl) -> Self {
         let mut own = Vec::new();
+        let writes = Arc::new(Writes::default());
         if let Some(entries) = dir.as_deref().and_then(|d| std::fs::read_dir(d).ok()) {
-            for e in entries.flatten() {
-                let path = e.path();
-                if path.extension().is_some_and(|x| x == "json")
-                    && let Ok(bytes) = std::fs::read(&path)
-                {
-                    match serde_json::from_slice::<FixtureType>(&bytes) {
-                        Ok(t) => own.push(t),
-                        Err(err) => log::warn!("ignoring fixture type {}: {err}", path.display()),
-                    }
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                // Set aside before: the operator's to look at, not types.
+                if !name.ends_with(".json") || name.contains(".rejected") || name.starts_with('.') {
+                    continue;
                 }
+                let loaded = match store(&path).load_with(read_type) {
+                    Loaded::Read(t) => Loaded::Read(Some(t)),
+                    Loaded::Missing => Loaded::Missing,
+                    Loaded::SetAside(aside) => Loaded::SetAside(aside),
+                };
+                // One that cannot be read, or is from a newer version, is
+                // set aside and said on screen at the console's next tick.
+                let (t, problem) = crate::kept::read(loaded, &format!("The fixture type {name}"));
+                own.extend(t);
+                writes.problems.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(problem);
             }
         }
-        let mut lib = Library { builtin: builtin(), ofl, partial: false, own, dir, writer: Writer { send: None, writes: Arc::default() } };
+        let mut lib = Library { builtin: builtin(), ofl, partial: false, own, dir, writer: Writer { send: None, writes } };
         lib.sort();
         lib
     }
@@ -371,8 +378,7 @@ impl Library {
     /// asked before: a failure to write it is said by `take_problems`.
     pub fn save(&mut self, t: FixtureType) -> Result<(), String> {
         if let Some(dir) = &self.dir {
-            let json = serde_json::to_vec_pretty(&t).map_err(|e| e.to_string())?;
-            self.writer.ask(Write::Save(dir.join(file_name(&t.key)), json));
+            self.writer.ask(Write::Save(dir.join(file_name(&t.key)), Box::new(t.clone())));
         }
         match self.own.iter_mut().find(|o| o.key == t.key) {
             Some(o) => *o = t,
@@ -487,13 +493,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Why the types made here are not kept through
-    /// `airsplice_file::store::Store`, as the console's other files are: a
-    /// type keeps every key it does not know, at the top as well, and the
-    /// store takes a top-level `version` key as its own.
+    /// A type keeps every key it does not know, a `version` of its own
+    /// among them, so the store keeps its version under `kept_version`.
     #[test]
-    fn a_types_own_version_key_is_kept_which_the_shared_store_would_take() {
-        use airsplice_file::store::{Loaded, Store};
+    fn a_types_own_version_key_is_kept_beside_the_stores_and_a_bad_file_is_set_aside() {
         let dir = std::env::temp_dir().join(format!("airsplice-lighting-type-version-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -502,18 +505,31 @@ mod tests {
         t.other.insert("version".into(), serde_json::json!("2.1"));
         t.modes[0].other.insert("dali".into(), serde_json::json!({"address": 4}));
         let path = dir.join(file_name(&t.key));
-        // The library reads it and writes it back with both.
+        // A file from before the store, with only the type's own version.
         std::fs::write(&path, serde_json::to_vec(&t).unwrap()).unwrap();
         let mut lib = Library::with_ofl(Some(dir.clone()), Ofl::default());
-        assert_eq!(lib.get(&t.key).as_ref(), Some(&t));
+        assert_eq!(lib.get(&t.key).as_ref(), Some(&t), "read as version 1, its own version kept");
         lib.save(t.clone()).unwrap();
         lib.flush();
-        assert_eq!(Library::with_ofl(Some(dir.clone()), Ofl::default()).get(&t.key), Some(t.clone()));
-        // The store reads the type's key as the file's version and sets the
-        // file aside, and will not write a type that has one.
-        let store = Store::new(&path, 1);
-        assert!(matches!(store.load::<FixtureType>(), Loaded::SetAside(_)), "the store took the type's version for its own");
-        assert!(store.save(&t).is_err(), "the store refuses a document with a version key of its own");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("{\n  \"kept_version\": 1,") && text.contains("\"version\": \"2.1\"") && text.matches("kept_version").count() == 1, "{text}");
+        let lib = Library::with_ofl(Some(dir.clone()), Ofl::default());
+        assert_eq!(lib.get(&t.key), Some(t.clone()), "the store's key is not taken as the type's");
+        assert!(lib.take_problems().is_empty());
+        // One that cannot be read is set aside and said, and not read as a
+        // type the next time.
+        std::fs::write(dir.join("own-broken.json"), b"{ not json").unwrap();
+        std::fs::write(dir.join("own-newer.json"), br#"{"kept_version": 9, "key": "own/newer"}"#).unwrap();
+        let lib = Library::with_ofl(Some(dir.clone()), Ofl::default());
+        let problems = lib.take_problems();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems.iter().all(|p| p.contains("set aside as own-")), "{problems:?}");
+        let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["own-0000beef.json", "own-broken.rejected.json", "own-newer.rejected.json"]);
+        let again = Library::with_ofl(Some(dir.clone()), Ofl::default());
+        assert!(again.take_problems().is_empty(), "what was set aside is skipped");
+        assert!(again.is_own(&t.key));
         let _ = std::fs::remove_dir_all(dir);
     }
 
