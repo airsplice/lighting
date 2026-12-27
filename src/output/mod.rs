@@ -194,8 +194,9 @@ struct Side {
     /// The newest only: values not sent before newer ones came are not
     /// worth sending.
     values: Option<Values>,
-    /// Something taken from here is being sent.
-    busy: bool,
+    /// A job, or values, taken from here are being sent.
+    jobs_busy: bool,
+    values_busy: bool,
 }
 
 /// Where datagrams go: a UDP socket, or (`Output::manual`) a list kept for
@@ -238,8 +239,10 @@ impl Net {
 pub struct Output {
     wire: Arc<Wire>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// The thread beside it, for what may take a while to send.
-    beside: Option<std::thread::JoinHandle<()>>,
+    /// The threads beside it, for what may take a while to send: cues'
+    /// triggers on one and fixtures' values on the other, so a cue's host
+    /// name being looked up never holds fixtures' values back.
+    beside: Vec<std::thread::JoinHandle<()>>,
 }
 
 /// Everything that sends, shared between the console and the DMX thread:
@@ -313,11 +316,16 @@ impl Output {
             run(&theirs)
         }).expect("spawn the DMX thread");
         let theirs = wire.clone();
-        let beside = std::thread::Builder::new().name("dmx-beside".into()).spawn(move || {
+        let values = std::thread::Builder::new().name("dmx-beside".into()).spawn(move || {
             let _alive = Alive { flag: &theirs.beside_dead, stop: &theirs.stop };
-            run_beside(&theirs)
+            run_beside(&theirs, false)
         }).expect("spawn the thread beside the DMX thread");
-        Output { wire, thread: Some(thread), beside: Some(beside) }
+        let theirs = wire.clone();
+        let jobs = std::thread::Builder::new().name("dmx-cues".into()).spawn(move || {
+            let _alive = Alive { flag: &theirs.beside_dead, stop: &theirs.stop };
+            run_beside(&theirs, true)
+        }).expect("spawn the thread for cues' triggers");
+        Output { wire, thread: Some(thread), beside: vec![values, jobs] }
     }
 
     /// Output with no threads and no devices, for tests: what it would put
@@ -327,7 +335,7 @@ impl Output {
     pub fn manual() -> Self {
         let wire = Wire { net: Net::Kept(Mutex::default()), devices: false, ..Wire::bare() };
         held(&wire.names).lookup = |_| None;
-        Output { wire: Arc::new(wire), thread: None, beside: None }
+        Output { wire: Arc::new(wire), thread: None, beside: Vec::new() }
     }
 
     /// Have the DMX thread run `driver` before each send, every
@@ -373,7 +381,7 @@ impl Wire {
             return job(self);
         }
         held(&self.side).jobs.push_back(Box::new(job));
-        self.side_wake.notify_one();
+        self.side_wake.notify_all();
     }
 
     /// What OSC and MIDI fixtures and Hue lights should show from now on
@@ -385,7 +393,7 @@ impl Wire {
             return;
         }
         held(&self.side).values = Some((osc, midi, hue));
-        self.side_wake.notify_one();
+        self.side_wake.notify_all();
     }
 
     /// Wait until everything handed to `later` and `set_values` so far has
@@ -394,7 +402,7 @@ impl Wire {
     pub fn sent(&self) {
         loop {
             let side = held(&self.side);
-            if side.jobs.is_empty() && side.values.is_none() && !side.busy {
+            if side.jobs.is_empty() && side.values.is_none() && !side.jobs_busy && !side.values_busy {
                 return;
             }
             drop(side);
@@ -729,7 +737,7 @@ impl Drop for Output {
         // What was still to be sent is, before the thread beside it ends.
         drop(held(&self.wire.side));
         self.side_wake.notify_all();
-        if let Some(t) = self.beside.take() {
+        for t in self.beside.drain(..) {
             let _ = t.join();
         }
     }
@@ -795,28 +803,38 @@ pub fn broadcast_addresses() -> Vec<Ipv4Addr> {
     broadcast_targets("", &interfaces()).unwrap_or_default()
 }
 
-/// The thread beside the DMX thread: sends what `Wire::later` and
-/// `Wire::set_values` hand it, jobs first and in order, until the output
-/// stops and nothing is left.
-fn run_beside(wire: &Wire) {
+/// A thread beside the DMX thread, until the output stops and nothing is
+/// left for it: with `jobs`, what `Wire::later` hands it (cues' triggers),
+/// in order; else the newest values `Wire::set_values` hands it.
+fn run_beside(wire: &Wire, jobs: bool) {
     loop {
         let mut side = held(&wire.side);
-        side.busy = false;
-        while side.jobs.is_empty() && side.values.is_none() {
+        if jobs {
+            side.jobs_busy = false;
+        } else {
+            side.values_busy = false;
+        }
+        while if jobs { side.jobs.is_empty() } else { side.values.is_none() } {
             if wire.stop.load(Ordering::Relaxed) {
                 return;
             }
-            side = wire.side_wake.wait(side).unwrap();
+            side = wire.side_wake.wait(side).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        side.busy = true;
-        let (jobs, values) = (std::mem::take(&mut side.jobs), side.values.take());
-        drop(side);
-        for job in jobs {
-            job(wire);
-        }
-        if let Some((osc, midi, hue)) = values {
-            wire.send_fixtures(&osc, &midi);
-            wire.send_hue(&hue);
+        if jobs {
+            side.jobs_busy = true;
+            let todo = std::mem::take(&mut side.jobs);
+            drop(side);
+            for job in todo {
+                job(wire);
+            }
+        } else {
+            side.values_busy = true;
+            let values = side.values.take();
+            drop(side);
+            if let Some((osc, midi, hue)) = values {
+                wire.send_fixtures(&osc, &midi);
+                wire.send_hue(&hue);
+            }
         }
     }
 }
@@ -1122,6 +1140,30 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(output.dmx_error(), None, "going round again, it is no longer stuck");
+    }
+
+    #[test]
+    fn fixtures_values_are_not_held_back_by_a_cues_host_being_looked_up() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let port = receiver.local_addr().unwrap().port();
+        let output = Output::start();
+        // A name server that takes its time.
+        output.look_names_up_with(|_| {
+            std::thread::sleep(Duration::from_millis(1500));
+            None
+        });
+        let settings = OutputSettings { osc_host: "slow-to-answer".into(), ..OutputSettings::default() };
+        output.later(move |wire| {
+            let _ = wire.send_osc(&settings, "/cue");
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let asked = Instant::now();
+        output.set_values(vec![("127.0.0.1".into(), port, "/haze".into(), 0.5)], Vec::new(), Vec::new());
+        let mut buf = [0u8; 64];
+        let (n, _) = receiver.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], osc::message("/haze", &[osc::OscType::Float(0.5)]).as_slice());
+        assert!(asked.elapsed() < Duration::from_millis(500), "the fixture's value waited {:?} for the cue's look-up", asked.elapsed());
     }
 
     #[test]

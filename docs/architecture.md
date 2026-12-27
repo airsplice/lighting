@@ -44,7 +44,8 @@ Rules that hold the layers apart:
 |---|---|
 | UI (GPUI's main thread) | the window, and a 25 ms ticker that takes in what playback did by itself (so the window redraws), hands it the engine and the show as they are, and keeps the stage for the next launch. Nothing on the wire waits for it |
 | `dmx-out` | 40 times a second: steps playback (`Playback::step`: finishes fades, starts the follow that is due, carries out at most 32 of the remote's commands, renders the levels at that moment), then sends the levels over Art-Net or sACN, as desks do, so receivers never time out; refreshes the network interface list every 2 s |
-| `dmx-beside` | sends what the DMX thread must not wait for, in order: the OSC and MSC of cues that went by themselves, then OSC and MIDI fixtures' values that changed (the newest only) and Hue lights' states |
+| `dmx-beside` | sends what the DMX thread must not wait for: OSC and MIDI fixtures' values that changed (the newest only) and Hue lights' states |
+| `dmx-cues` | sends cues' OSC and MSC, in order, as they go (GO from the window, a follow, a remote's GO); apart from `dmx-beside`, so a cue's host name being looked up never holds fixtures' values back |
 | `working-show` | writes the working show kept between launches: takes the newest copy the UI hands it (one clone, no waiting), so an edit or a blind drag never waits for the write; the quit hook and dropping the document wait for the last one. `stage` and `remote-settings` do the same for `stage.json` and `remote.json` (`kept::Keeper`). Opening a show file and converting GDTF files run on GPUI's background executor |
 | `dmx <port>` | with a USB interface: sends its universe about 40 times a second (a Pro message, or an Open DMX break, mark and frame), reopening the port every 2 s while it fails. A write the port takes nothing of for a second (or waiting a second for one to go out) is given up on, and the port is closed and opened again; dropping the interface waits up to 2 s for the thread, then leaves it, so quitting is not held up |
 | `hue` | one for each paired Philips Hue bridge: lists its lights and entertainment areas, sends one light at a time its latest state, at most ten a second, and starts, watches and stops the stream |
@@ -73,8 +74,8 @@ its loop; if it goes a second without (alive but held up, so nothing is
 sent), the status bar says it is stuck until it goes round again. The
 window redraws when that status changes, with nothing else moving.
 
-OSC and MIDI Show Control are sent when a cue goes, always from the thread
-beside the DMX thread (`Playback::trigger` for GO from a key or a button,
+OSC and MIDI Show Control are sent when a cue goes, always from the `dmx-cues`
+thread (`Playback::trigger` for GO from a key or a button,
 `Playback::step` for a follow or a remote's GO), so looking a host name up
 never holds up the window or the levels. It is one UDP datagram, or one MIDI
 message through a virtual CoreMIDI source. OSC and MIDI fixtures are sent
@@ -88,7 +89,7 @@ since UDP loses datagrams. OSC host names are looked up once and kept for a minu
 
 1. GPUI dispatches the key to an action (`Go`) bound in `console::bind_keys`.
 2. `Console::go` asks the engine to start the next cue at `now`, has that
-   cue's OSC and MSC sent from the thread beside the DMX thread
+   cue's OSC and MSC sent from the `dmx-cues` thread
    (`Playback::trigger`), and hands playback the engine as it now is
    (`Console::push_frame`).
 3. Every 25 ms the DMX thread asks playback's copy of the engine for every
