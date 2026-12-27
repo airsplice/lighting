@@ -386,10 +386,12 @@ impl Console {
         self.was_busy = busy;
     }
 
-    /// Send what cue `number` triggers.
+    /// Send what cue `number` triggers, off this thread: what was sent is
+    /// said when playback's news is next taken in. Called inside `playing`,
+    /// so playback has the show as it is here.
     fn fire(&mut self, number: CueNumber) {
         if self.show.cues.iter().any(|c| c.number == number) {
-            self.notice = crate::playback::fire(&self.show, &self.output, number);
+            self.playback.trigger(number, &self.output);
         }
     }
 

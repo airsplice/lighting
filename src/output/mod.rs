@@ -125,11 +125,13 @@ struct Names {
     found: HashMap<(String, u16), (Result<SocketAddr, String>, Instant)>,
     kept: Duration,
     failed: Duration,
+    /// How a name is looked up: the system's resolver, or a test's.
+    lookup: fn(&str) -> Option<SocketAddr>,
 }
 
 impl Default for Names {
     fn default() -> Self {
-        Names { found: HashMap::new(), kept: NAME_KEPT, failed: NAME_FAILED }
+        Names { found: HashMap::new(), kept: NAME_KEPT, failed: NAME_FAILED, lookup: |to| to.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)) }
     }
 }
 
@@ -374,7 +376,14 @@ impl Wire {
     /// once, its answer kept for a minute, and a failure for ten seconds,
     /// so a name that does not resolve is not asked for at every step.
     fn resolve(&self, host: &str, port: u16) -> Result<SocketAddr, String> {
-        self.resolve_with(host, port, |to| to.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)))
+        let lookup = held(&self.names).lookup;
+        self.resolve_with(host, port, lookup)
+    }
+
+    /// Look host names up with `lookup` from now on (a test's resolver).
+    #[cfg(test)]
+    pub fn look_names_up_with(&self, lookup: fn(&str) -> Option<SocketAddr>) {
+        held(&self.names).lookup = lookup;
     }
 
     fn resolve_with(&self, host: &str, port: u16, lookup: impl FnOnce(&str) -> Option<SocketAddr>) -> Result<SocketAddr, String> {

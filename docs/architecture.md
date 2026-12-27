@@ -63,9 +63,10 @@ panicked), the status bar says so (`Wire::dmx_error`, `fixture_problems`)
 in place of the last status it stored; the locks they shared stay usable,
 so the window and quitting carry on.
 
-OSC and MIDI Show Control are sent when a cue goes: from the
-UI thread for GO from a key or a button, and from the thread beside the DMX
-thread for a follow or a remote's GO. It is one UDP datagram, or one MIDI
+OSC and MIDI Show Control are sent when a cue goes, always from the thread
+beside the DMX thread (`Playback::trigger` for GO from a key or a button,
+`Playback::step` for a follow or a remote's GO), so looking a host name up
+never holds up the window or the levels. It is one UDP datagram, or one MIDI
 message through a virtual CoreMIDI source. OSC and MIDI fixtures are sent
 from the thread beside the DMX thread, each interval, only what changed.
 What was last sent is forgotten when a show is loaded, a MIDI output that
@@ -76,9 +77,10 @@ since UDP loses datagrams. OSC host names are looked up once and kept for a minu
 ## From a key press to the stage
 
 1. GPUI dispatches the key to an action (`Go`) bound in `console::bind_keys`.
-2. `Console::go` asks the engine to start the next cue at `now`, sends
-   that cue's OSC and MSC through `Output`, and hands playback the engine
-   as it now is (`Console::push_frame`).
+2. `Console::go` asks the engine to start the next cue at `now`, has that
+   cue's OSC and MSC sent from the thread beside the DMX thread
+   (`Playback::trigger`), and hands playback the engine as it now is
+   (`Console::push_frame`).
 3. Every 25 ms the DMX thread asks playback's copy of the engine for every
    universe's levels at that moment (fade, programmer, grand master and
    blackout applied) and sends them.
