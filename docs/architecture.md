@@ -6,7 +6,7 @@ layers below it.
 | Layer | Path | Depends on | Does |
 |---|---|---|---|
 | UI | `src/ui/` | everything below, GPUI | the window: its own state, what the user does, drawing |
-| Desk | `src/desk.rs` | `engine`, `output`, `playback`, `show` | the show, the engine and the output, and what moves playback from the console's side (GO, BACK, Release, the hold around them); no window, so tests drive it directly |
+| Desk | `src/desk/` | `engine`, `output`, `playback`, `show`, `color` | the show, the engine and the output, the selection, the cue open and blind, and everything the operator does to them: playback, Record and Update, the programmer, the patch; no window, so tests drive it directly |
 | Playback's time | `src/playback.rs` | `engine`, `output`, `remote`, `show` | plays a copy of the engine and the show on the DMX thread: fades, follows and their triggers, the remote's commands, the levels at each interval |
 | Output | `src/output/` | `show`, `airsplice-remote`, `airsplice-midi` | sends DMX (network or USB), fixtures' OSC and MIDI, Philips Hue lights' states, and cues' OSC and MIDI Show Control |
 | Remote | `src/remote.rs` | `show`, `airsplice-remote` | hears OSC and turns it into playback commands; its settings, kept on this computer |
@@ -26,10 +26,10 @@ Rules that hold the layers apart:
   before each send; that is `playback`.
 - What goes out never waits for the window. The UI owns the show and the
   engine and edits them; `playback` has a copy of both, which the UI
-  replaces whenever anything changes (`Console::push_frame`), and moves it
+  replaces whenever anything changes (`Desk::push_frame`), and moves it
   on by the same clock. When the copy moves by itself (a follow, a
   remote's GO), the UI takes where it has got to at its next tick, and
-  before anything of its own that moves playback (`Console::playing`).
+  before anything of its own that moves playback (`Desk::playing`).
 - Only `src/ui/` uses GPUI.
 - The `.airsplice` file format belongs to airsplice-common's
   `crates/file`, shared by every tool; `show::file` only fills in the
@@ -88,10 +88,10 @@ since UDP loses datagrams. OSC host names are looked up once and kept for a minu
 ## From a key press to the stage
 
 1. GPUI dispatches the key to an action (`Go`) bound in `console::bind_keys`.
-2. `Console::go` asks the engine to start the next cue at `now`, has that
+2. `Desk::go` (called by the console's `go`) asks the engine to start the next cue at `now`, has that
    cue's OSC and MSC sent from the `dmx-cues` thread
    (`Playback::trigger`), and hands playback the engine as it now is
-   (`Console::push_frame`).
+   (`Desk::push_frame`).
 3. Every 25 ms the DMX thread asks playback's copy of the engine for every
    universe's levels at that moment (fade, programmer, grand master and
    blackout applied) and sends them.
@@ -132,11 +132,19 @@ looks.
 
 The UI follows the model and view split GPUI apps use.
 
-**The desk, `src/desk.rs`.** `Desk` holds the show, the engine, the
-output, the output side's playback, the clock and the status bar's
-notice, with GO, GO to a cue, BACK, Release, `playing` (the hold that
-keeps playback from starting anything by itself across a change) and the
-tick's side of playback. It has no GPUI in it. Making one with an output
+**The desk, `src/desk/`.** `Desk` holds the show, the engine, the
+output, the output side's playback, the clock, the status bar's notice,
+the selected channels, the cue open in the cue editor and blind. It has
+no GPUI in it, and does what the operator does to those:
+
+| Module | Does |
+|---|---|
+| `mod.rs` | GO, GO to a cue, BACK, Release, `playing` (the hold that keeps playback from starting anything by itself across a change), the tick's side of playback, Record, Update, Clear, blackout and the master, deleting and renumbering cues, blind, the look and value sources shown |
+| `programmer` | which controls a value reaches on the selected channels (shared parameters such as Intensity stand for every control doing that), setting values by hand or into the cue edited blind, the colors shown |
+| `patch` | adding and removing fixtures, where the output goes, and `retype`: a changed fixture type put in place of the patched one, its fixtures, cue values and programmer values following renamed modes and controls |
+
+A method that changes the show says so (or the caller knows it does), and
+the console then keeps the working show (`Console::changed`). Making one with an output
 that has a DMX thread starts that thread driving playback; with
 `Output::manual` (tests) nothing runs by itself, `Desk::tick` does the DMX
 thread's step and send, and the datagrams the output would have put on
@@ -144,9 +152,10 @@ the network are kept for the test to read (`Wire::take_sent`): real
 Art-Net, sACN and OSC bytes, with no socket.
 
 **State and actions, `ui/console/`.** `Console` is the root entity. It holds
-a `Desk`, turns what the user does into calls on it, and draws it; it
-owns the window's own state and these models, and coordinates between
-them:
+a `Desk` (a plain field, not an entity of its own: see below), turns what
+the user does into calls on it, and draws it; it owns the window's own
+state (the view shown, the field being typed in, the add form, the type
+editor, menus, the drag) and these models, and coordinates between them:
 
 | Model | Holds |
 |---|---|
@@ -178,10 +187,23 @@ version is set aside as `<name>.rejected.json` and said in the status bar;
 listing the folder skips set-aside names. They are written on the
 `fixture-types` thread.
 
-The models need no window: their tests are plain unit tests. What acts
-across the show, the engine and the models is `impl Console`, one module
+The models need no window: their tests are plain unit tests. Turning
+input into calls on the desk and the models is `impl Console`, one module
 per area: `playback`, `blind`, `programmer`, `drag`, `cues`, `typing`,
-`patch`, `hue` and `files`.
+`patch`, `hue` and `files`. Still there and not on the desk: the type
+editor's own edits (modes, controls, ranges), the add form, Hue pairing,
+remote settings, and opening and saving files, which need the window's
+prompts or executor.
+
+`Desk` is not yet a GPUI `Entity` the console observes: the console owns
+it as a field and redraws itself after calling it. Making it one means
+every read in the views going through `desk.read(cx)` and every change
+through `desk.update` or `as_mut`, which is the next step of the split.
+
+A manual output (`Output::manual`, tests) opens no USB interface, MIDI
+output or Hue bridge: `Wire` asks whether it opens devices before it
+does. A cleaner seam, a set of device openers handed to `Wire` with
+stand-ins for tests, has not been made.
 
 **Views, `ui/view/`.** One module per region of the window, each rendering
 from the console's state and sending what the user does back to it:
@@ -199,7 +221,7 @@ saturation and brightness; hex; RGB to RGBW) is this app's own.
 | Where | What |
 |---|---|
 | beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models |
-| `src/desk.rs` | GO, fades, follows and cues' OSC driven on a desk with a manual output, at chosen times, checked on the Art-Net, sACN and OSC bytes it would send |
+| `src/desk/` | GO, fades, follows, cues' OSC and MSC, Record, blind, the programmer's colors and retyping a patched fixture, driven on a desk with a manual output at chosen times and checked on the show and on the Art-Net, sACN and OSC bytes it would send |
 | `src/remote.rs` | OSC addresses and their commands, malformed packets, and the listener on a port of its own |
 | airsplice-common's `crates/remote/`, `crates/midi/` | OSC and MSC written and read; MIDI outputs |
 | `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area, on a manual output: DMX levels are read from the Art-Net packets it would send |
