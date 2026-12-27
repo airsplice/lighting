@@ -211,9 +211,11 @@ impl Console {
             // A save under way gets what time the app allows to finish.
             // So does the working show's writer: an edit just before
             // quitting is on disk before the process ends.
-            let (busy, writes, executor) = (this.saves.busy.clone(), this.doc.writes(), cx.background_executor().clone());
+            // And the writers of the other kept files.
+            let writes: Vec<_> = [this.doc.writes(), this.remote.writes()].into_iter().flatten().collect();
+            let (busy, executor) = (this.saves.busy.clone(), cx.background_executor().clone());
             async move {
-                while busy.load(std::sync::atomic::Ordering::Acquire) || writes.as_ref().is_some_and(|w| !w.idle()) {
+                while busy.load(std::sync::atomic::Ordering::Acquire) || writes.iter().any(|w| !w.idle()) {
                     executor.timer(std::time::Duration::from_millis(5)).await;
                 }
             }
@@ -273,8 +275,8 @@ impl Console {
         console.refresh_ports(cx);
         console.output.set_hue_bridges(&console.bridges.paired);
         console.load_show(show);
-        let problem = console.doc.problem.take();
-        console.report(problem);
+        let problems = [console.doc.problem.take(), console.remote.set_aside.take()];
+        problems.into_iter().for_each(|problem| console.report(problem));
         if let Some(stage) = stage {
             console.playing(|c| c.engine = Engine::restore(&c.show, stage));
         }

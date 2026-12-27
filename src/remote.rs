@@ -32,9 +32,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use airsplice_file::store::Store;
 use airsplice_remote::osc::{self, OscType, number, pressed};
 use serde::{Deserialize, Serialize};
 
+use crate::kept;
 use crate::show::CueNumber;
 
 /// What every address starts with.
@@ -116,17 +118,11 @@ impl Settings {
         store.and_then(Path::parent).map(|d| d.join("remote.json"))
     }
 
-    pub fn open(path: Option<&Path>) -> Settings {
-        path.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).map_err(|e| log::warn!("ignoring the unreadable remote settings: {e}")).ok()).unwrap_or_default()
-    }
-
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&tmp, path)
+    /// Those kept in `store`, or the defaults when there are none or they
+    /// could not be read: then they are set aside, with what to tell the
+    /// operator.
+    pub fn open(store: &Store) -> (Settings, Option<String>) {
+        kept::read(store.load(), "The remote control settings file")
     }
 }
 
@@ -300,11 +296,27 @@ mod tests {
     fn settings_default_to_off_and_survive_a_save() {
         assert_eq!(Settings::default(), Settings { osc: false, osc_port: 8200 });
         let dir = std::env::temp_dir().join(format!("airsplice-lighting-remote-{}", std::process::id()));
-        let path = Settings::path(Some(&dir.join("working.json"))).unwrap();
-        assert_eq!(Settings::open(Some(&path)), Settings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::new(Settings::path(Some(&dir.join("working.json"))).unwrap(), kept::VERSION);
+        assert_eq!(Settings::open(&store), (Settings::default(), None));
         let on = Settings { osc: true, osc_port: 9000 };
-        on.save(&path).unwrap();
-        assert_eq!(Settings::open(Some(&path)), on);
+        store.save(&on).unwrap();
+        assert_eq!(Settings::open(&store), (on, None));
+        // As the build before this one kept them, with no version.
+        std::fs::write(store.path(), "{\n  \"osc\": true,\n  \"osc_port\": 8201\n}").unwrap();
+        assert_eq!(Settings::open(&store), (Settings { osc: true, osc_port: 8201 }, None));
+        // Settings that cannot be read, or that a newer version kept, are
+        // set aside: the defaults, with nothing listening, and a notice.
+        std::fs::write(store.path(), r#"{"osc": true, "osc_port": "eight thousand"}"#).unwrap();
+        let (settings, problem) = Settings::open(&store);
+        assert_eq!(settings, Settings::default());
+        assert!(problem.as_deref().is_some_and(|p| p.starts_with("The remote control settings file was not opened (") && p.ends_with("; it is set aside as remote.rejected.json")), "{problem:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("remote.rejected.json")).unwrap(), r#"{"osc": true, "osc_port": "eight thousand"}"#);
+        std::fs::write(store.path(), r#"{"version": 2, "osc": true}"#).unwrap();
+        let (settings, problem) = Settings::open(&store);
+        assert_eq!(settings, Settings::default());
+        assert!(problem.is_some_and(|p| p.contains("newer version") && p.ends_with("remote.rejected-2.json")));
+        assert!(!store.path().exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
