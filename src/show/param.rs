@@ -2,6 +2,7 @@
 //! by name ("Dimmer", "Red", "Gobo wheel"), and how its values are typed and
 //! shown follows from that control.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -15,6 +16,15 @@ pub struct Param(&'static str);
 
 /// Names already kept, so each is kept once.
 static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+
+thread_local! {
+    /// The names this thread has already asked for, as `NAMES` keeps them.
+    /// Rendering asks for a name for every control of every fixture at
+    /// every step, on the DMX thread and the window's at once; with this
+    /// neither takes the lock, or waits for the other, once it has seen a
+    /// name.
+    static SEEN: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::new());
+}
 
 impl Param {
     /// Intensity on a fixture with no dimmer of its own: an LED dimmed by
@@ -34,14 +44,24 @@ impl Param {
     pub const FIRST: Param = Param("");
 
     pub fn named(name: &str) -> Param {
-        let mut names = NAMES.lock().unwrap();
+        if let Some(n) = SEEN.with(|seen| seen.borrow().get(name).copied()) {
+            return Param(n);
+        }
+        let n = Self::kept(name);
+        SEEN.with(|seen| seen.borrow_mut().insert(n));
+        Param(n)
+    }
+
+    /// `name` as kept for the life of the program, kept now if it was not.
+    fn kept(name: &str) -> &'static str {
+        let mut names = NAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let names = names.get_or_insert_with(HashSet::new);
         match names.get(name) {
-            Some(n) => Param(n),
+            Some(n) => n,
             None => {
                 let n: &'static str = Box::leak(name.to_string().into_boxed_str());
                 names.insert(n);
-                Param(n)
+                n
             }
         }
     }
@@ -241,5 +261,33 @@ mod tests {
         assert_eq!(Param::named("Intensity"), Param::INTENSITY);
         assert_eq!(serde_json::to_string(&a).unwrap(), r#""Gobo wheel""#);
         assert_eq!(serde_json::from_str::<Param>(r#""Red""#).unwrap(), Param::RED);
+    }
+
+    #[test]
+    fn a_name_seen_before_is_found_without_the_shared_lock() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let (seen, rx_seen) = channel();
+        let (go, rx_go) = channel::<()>();
+        let (done, rx_done) = channel();
+        // A thread that renders: it has asked for the name before.
+        let renderer = std::thread::spawn(move || {
+            let p = Param::named("Shutter speed");
+            seen.send(()).unwrap();
+            rx_go.recv().unwrap();
+            for _ in 0..1000 {
+                assert_eq!(Param::named("Shutter speed"), p);
+            }
+            done.send(p.name()).unwrap();
+        });
+        rx_seen.recv().unwrap();
+        // Another thread holds the lock (keeping a new name, say).
+        let names = NAMES.lock().unwrap();
+        go.send(()).unwrap();
+        let found = rx_done.recv_timeout(Duration::from_secs(5));
+        drop(names);
+        renderer.join().unwrap();
+        let found = found.expect("asking for a name seen before waited for the shared lock");
+        assert!(std::ptr::eq(found, Param::named("Shutter speed").name()), "one copy of each name, whichever thread kept it");
     }
 }
