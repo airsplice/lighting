@@ -5,7 +5,9 @@
 //! folder beside the working show.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use airsplice_fixture::hue::Hue as Part;
 use airsplice_fixture::{Address, Attribute, Control, FixtureType, Mode, Protocol, Range, gdtf, library};
@@ -163,6 +165,102 @@ fn shipped() -> Ofl {
         .clone()
 }
 
+/// What the fixture types' writer is asked to do, in order.
+enum Write {
+    Save(PathBuf, Vec<u8>),
+    Delete(PathBuf),
+}
+
+/// What the writer and the library share: how many writes are waiting or
+/// under way, how many were made, and what went wrong, to be said.
+#[derive(Default)]
+pub struct Writes {
+    pending: AtomicUsize,
+    written: AtomicUsize,
+    problems: Mutex<Vec<String>>,
+}
+
+impl crate::kept::Busy for Writes {
+    fn idle(&self) -> bool {
+        self.pending.load(Ordering::Acquire) == 0
+    }
+
+    fn written(&self) -> usize {
+        self.written.load(Ordering::Acquire)
+    }
+}
+
+/// Write `bytes` to `path` so a crash leaves the old file or the new one:
+/// to a temporary file of its own beside it, synced, then renamed into
+/// place, and the folder synced so the rename is kept too.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().map_or_else(Default::default, |n| n.to_string_lossy()), std::process::id()));
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+/// The writer of the types made here: a thread, started at the first
+/// write, that writes and deletes their files in the order asked, so the
+/// window never waits for a sync.
+struct Writer {
+    send: Option<mpsc::Sender<Write>>,
+    writes: Arc<Writes>,
+}
+
+impl Writer {
+    fn ask(&mut self, write: Write) {
+        if self.send.is_none() {
+            let (send, take) = mpsc::channel::<Write>();
+            let writes = self.writes.clone();
+            let started = std::thread::Builder::new().name("fixture-types".into()).spawn(move || {
+                for write in take {
+                    let (path, done) = match &write {
+                        Write::Save(path, bytes) => (path, write_whole(path, bytes)),
+                        Write::Delete(path) => (path, std::fs::remove_file(path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })),
+                    };
+                    if let Err(e) = done {
+                        log::warn!("fixture type {}: {e}", path.display());
+                        writes.problems.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!("The fixture type {} was not kept: {e}", path.display()));
+                    }
+                    writes.written.fetch_add(1, Ordering::AcqRel);
+                    writes.pending.fetch_sub(1, Ordering::AcqRel);
+                }
+            });
+            if started.is_ok() {
+                self.send = Some(send);
+            }
+        }
+        self.writes.pending.fetch_add(1, Ordering::AcqRel);
+        let unsent = match &self.send {
+            Some(send) => send.send(write).err().map(|e| e.0),
+            None => Some(write),
+        };
+        // No thread: written here rather than not at all.
+        if let Some(write) = unsent {
+            if let Write::Save(path, bytes) = write
+                && let Err(e) = write_whole(&path, &bytes)
+            {
+                self.writes.problems.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(format!("The fixture type {} was not kept: {e}", path.display()));
+            }
+            self.writes.pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 pub struct Library {
     builtin: Vec<FixtureType>,
     /// Read off the window's thread; searched once it is there.
@@ -172,6 +270,7 @@ pub struct Library {
     /// Made or imported here, sorted by title.
     own: Vec<FixtureType>,
     dir: Option<PathBuf>,
+    writer: Writer,
 }
 
 impl Library {
@@ -196,7 +295,7 @@ impl Library {
                 }
             }
         }
-        let mut lib = Library { builtin: builtin(), ofl, partial: false, own, dir };
+        let mut lib = Library { builtin: builtin(), ofl, partial: false, own, dir, writer: Writer { send: None, writes: Arc::default() } };
         lib.sort();
         lib
     }
@@ -268,13 +367,12 @@ impl Library {
     }
 
     /// Keep `t` (replacing one with its key) and write it to the folder.
+    /// The file is written by the library's writer thread, after what was
+    /// asked before: a failure to write it is said by `take_problems`.
     pub fn save(&mut self, t: FixtureType) -> Result<(), String> {
         if let Some(dir) = &self.dir {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            let path = dir.join(file_name(&t.key));
             let json = serde_json::to_vec_pretty(&t).map_err(|e| e.to_string())?;
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+            self.writer.ask(Write::Save(dir.join(file_name(&t.key)), json));
         }
         match self.own.iter_mut().find(|o| o.key == t.key) {
             Some(o) => *o = t,
@@ -287,7 +385,26 @@ impl Library {
     pub fn delete(&mut self, key: &str) {
         self.own.retain(|t| t.key != key);
         if let Some(dir) = &self.dir {
-            let _ = std::fs::remove_file(dir.join(file_name(key)));
+            self.writer.ask(Write::Delete(dir.join(file_name(key))));
+        }
+    }
+
+    /// The writer's state, to wait for it at quit.
+    pub fn writes(&self) -> Arc<dyn crate::kept::Busy> {
+        self.writer.writes.clone()
+    }
+
+    /// Why types handed to `save` since last asked were not written.
+    pub fn take_problems(&self) -> Vec<String> {
+        std::mem::take(&mut *self.writer.writes.problems.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// Wait, up to five seconds, until everything asked has been written (tests).
+    #[cfg(test)]
+    pub fn flush(&self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self.writer.writes.pending.load(Ordering::Acquire) > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 
@@ -359,10 +476,12 @@ mod tests {
         t.key = lib.new_key();
         t.model = "Zebra".into();
         lib.save(t.clone()).unwrap();
+        lib.flush();
         let mut again = Library::new(Some(dir.clone()));
         assert!(again.is_own(&t.key));
         assert_eq!(again.search("zebra")[0].key, t.key);
         again.delete(&t.key);
+        again.flush();
         assert!(!Library::new(Some(dir.clone())).is_own(&t.key));
         assert_eq!((source_label("ofl/a/b"), source_label(PLAYER), source_label("own/1")), ("OFL", "Built in", "Made here"));
         let _ = std::fs::remove_dir_all(dir);
@@ -388,12 +507,37 @@ mod tests {
         let mut lib = Library::with_ofl(Some(dir.clone()), Ofl::default());
         assert_eq!(lib.get(&t.key).as_ref(), Some(&t));
         lib.save(t.clone()).unwrap();
+        lib.flush();
         assert_eq!(Library::with_ofl(Some(dir.clone()), Ofl::default()).get(&t.key), Some(t.clone()));
         // The store reads the type's key as the file's version and sets the
         // file aside, and will not write a type that has one.
         let store = Store::new(&path, 1);
         assert!(matches!(store.load::<FixtureType>(), Loaded::SetAside(_)), "the store took the type's version for its own");
         assert!(store.save(&t).is_err(), "the store refuses a document with a version key of its own");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn types_are_written_off_the_callers_thread_whole_and_a_failure_is_said() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-type-writes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut lib = Library::with_ofl(Some(dir.clone()), Ofl::default());
+        let mut t = builtin().remove(0);
+        t.key = "own/00000001".into();
+        lib.save(t.clone()).unwrap();
+        assert!(lib.is_own(&t.key), "in the library at once");
+        lib.flush();
+        assert!(lib.writes().idle() && lib.writes().written() == 1);
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(names, ["own-00000001.json"], "no temporary file left behind");
+        assert!(lib.take_problems().is_empty());
+        // Where the folder is a file: not written, and said.
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, b"a file").unwrap();
+        let mut lib = Library::with_ofl(Some(blocked.join("fixtures")), Ofl::default());
+        lib.save(t).unwrap();
+        lib.flush();
+        assert_eq!(lib.take_problems().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

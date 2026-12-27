@@ -92,6 +92,7 @@ fn a_fixture_type_made_in_the_editor_sends_osc(cx: &mut gpui::TestAppContext) {
     assert_eq!((t.model.as_str(), t.modes[0].protocol, t.modes[0].controls[1].attribute), ("Hazer", Speaks::Osc, Attribute::Red));
     assert_eq!(t.problem(), None);
     click(cx, "editor-save", Modifiers::none());
+    view.read_with(cx, |c, _| c.library.flush());
     assert!(dir.join("fixtures").read_dir().unwrap().count() == 1, "kept beside the working show");
     // Chosen, ready to add over OSC.
     assert_eq!(view.read_with(cx, |c, _| c.add.t.as_ref().map(|t| t.key.clone())), Some(t.key.clone()));

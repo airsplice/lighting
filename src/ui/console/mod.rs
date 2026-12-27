@@ -202,7 +202,7 @@ impl Console {
             // So does the working show's writer: an edit just before
             // quitting is on disk before the process ends.
             // And the writers of the other kept files.
-            let writes: Vec<_> = [this.doc.writes(), this.remote.writes(), this.remembered.writes()].into_iter().flatten().collect();
+            let writes: Vec<_> = [this.doc.writes(), this.remote.writes(), this.remembered.writes(), Some(this.library.writes())].into_iter().flatten().collect();
             let (busy, executor) = (this.saves.busy.clone(), cx.background_executor().clone());
             async move {
                 while busy.load(std::sync::atomic::Ordering::Acquire) || writes.iter().any(|w| !w.idle()) {
@@ -316,6 +316,10 @@ impl Console {
         let busy = self.desk.tick() || self.pointer.drag.is_some();
         self.keep_stage(false);
         // The Open Fixture Library, read off this thread, is in the search.
+        for problem in self.library.take_problems() {
+            self.desk.report(Some(problem));
+            cx.notify();
+        }
         let arrived = self.library.arrived();
         if arrived {
             self.add.found = self.library.search(&self.add.query);
