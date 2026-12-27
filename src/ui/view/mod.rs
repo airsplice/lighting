@@ -157,7 +157,7 @@ impl Render for Console {
                     .flex()
                     .child(self.render_cues(cx))
                     .child(center)
-                    .when(self.view == View::Live && !self.show.patch.is_empty(), |el| el.child(self.render_programmer(cx))),
+                    .when(self.view == View::Live && !self.desk.show.patch.is_empty(), |el| el.child(self.render_programmer(cx))),
             )
             .child(self.render_playback(cx))
             .child(self.render_status_bar())

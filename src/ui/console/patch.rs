@@ -188,7 +188,7 @@ impl Console {
     /// Choose a type to add, with its first mode.
     pub(in crate::ui) fn choose_type(&mut self, key: &str, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        let Some(t) = self.library.get(key).or_else(|| self.show.types.iter().find(|t| t.key == key).cloned()) else { return };
+        let Some(t) = self.library.get(key).or_else(|| self.desk.show.types.iter().find(|t| t.key == key).cloned()) else { return };
         self.add.t = Some(t);
         self.set_add_mode(0, cx);
     }
@@ -198,7 +198,7 @@ impl Console {
         if self.add.mode().is_some_and(|m| m.protocol == Speaks::Midi) && self.add.midi_port.is_empty() {
             self.add.midi_port = self.midi_ports.first().cloned().unwrap_or_default();
         }
-        self.add.address = self.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(self.add.address);
+        self.add.address = self.desk.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(self.add.address);
         cx.notify();
     }
 
@@ -208,7 +208,7 @@ impl Console {
     }
 
     pub(in crate::ui) fn set_fixture_midi_port(&mut self, channel: u32, port: String, cx: &mut Context<Self>) {
-        if let Some(Destination::Midi { port: p, .. }) = self.show.patch.iter_mut().find(|f| f.channel == channel).map(|f| &mut f.at) {
+        if let Some(Destination::Midi { port: p, .. }) = self.desk.show.patch.iter_mut().find(|f| f.channel == channel).map(|f| &mut f.at) {
             *p = port;
         }
         self.changed(cx);
@@ -217,19 +217,19 @@ impl Console {
     pub(in crate::ui) fn add_fixtures(&mut self, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         let Some(t) = self.add.t.clone() else {
-            self.set_notice("Choose a fixture type first", true);
+            self.desk.set_notice("Choose a fixture type first", true);
             cx.notify();
             return;
         };
         if self.add.is_hue() {
             match self.add_hue_lights() {
                 Ok(done) => {
-                    self.set_notice(done, false);
+                    self.desk.set_notice(done, false);
                     self.reset_add_form();
                     self.changed(cx);
                 }
                 Err(e) => {
-                    self.set_notice(e, true);
+                    self.desk.set_notice(e, true);
                     cx.notify();
                 }
             }
@@ -237,54 +237,54 @@ impl Console {
         }
         let mode = t.modes.get(self.add.mode).map(|m| m.name.clone()).unwrap_or_default();
         let (count, channel) = (self.add.count, self.add.channel);
-        match self.show.add_fixtures(&t, &mode, count, channel, self.add.destination()) {
+        match self.desk.show.add_fixtures(&t, &mode, count, channel, self.add.destination()) {
             Ok(()) => {
                 let title = t.title();
-                self.set_notice(
+                self.desk.set_notice(
                     if count == 1 { format!("Patched channel {channel}: {title}") } else { format!("Patched channels {channel} thru {}: {title}", channel + count - 1) },
                     false,
                 );
                 self.reset_add_form();
             }
-            Err(e) => self.set_notice(e.to_string(), true),
+            Err(e) => self.desk.set_notice(e.to_string(), true),
         }
         self.changed(cx);
     }
 
     pub(in crate::ui) fn remove_fixture(&mut self, channel: u32, cx: &mut Context<Self>) {
-        self.show.remove_fixture(channel);
+        self.desk.show.remove_fixture(channel);
         self.selected.remove(&channel);
-        self.engine.programmer.retain(|(c, _), _| *c != channel);
+        self.desk.engine.programmer.retain(|(c, _), _| *c != channel);
         self.reset_add_form();
         self.changed(cx);
     }
 
     pub(in crate::ui) fn set_protocol(&mut self, protocol: Protocol, cx: &mut Context<Self>) {
-        self.show.output.protocol = protocol;
-        if protocol.is_usb() && self.show.output.usb_port.is_empty() {
-            self.show.output.usb_port = self.serial_ports.first().map(|p| p.path.clone()).unwrap_or_default();
+        self.desk.show.output.protocol = protocol;
+        if protocol.is_usb() && self.desk.show.output.usb_port.is_empty() {
+            self.desk.show.output.usb_port = self.serial_ports.first().map(|p| p.path.clone()).unwrap_or_default();
         }
         self.changed(cx);
     }
 
     pub(in crate::ui) fn set_usb_port(&mut self, path: String, cx: &mut Context<Self>) {
-        self.show.output.usb_port = path;
+        self.desk.show.output.usb_port = path;
         self.changed(cx);
     }
 
     /// Look for serial ports, MIDI outputs and Hue lights again (an
     /// interface plugged in, a light added to the bridge).
     pub(in crate::ui) fn refresh_ports(&mut self, cx: &mut Context<Self>) {
-        if !self.output.is_silent() {
+        if !self.desk.output.is_silent() {
             self.serial_ports = crate::output::serial::ports();
             self.midi_ports = crate::output::midi::outputs();
-            self.output.look_for_hue_lights();
+            self.desk.output.look_for_hue_lights();
         }
         cx.notify();
     }
 
     pub(in crate::ui) fn set_msc_format(&mut self, format: MscFormat, cx: &mut Context<Self>) {
-        self.show.output.msc_format = format;
+        self.desk.show.output.msc_format = format;
         self.changed(cx);
     }
 
@@ -328,7 +328,7 @@ impl Console {
             self.choose_type(&key, cx);
         }
         if !problems.is_empty() {
-            self.set_notice(problems.join("; "), true);
+            self.desk.set_notice(problems.join("; "), true);
         }
         cx.notify();
     }
@@ -340,7 +340,7 @@ impl Console {
     pub(in crate::ui) fn new_fixture_type(&mut self, from: Option<&str>, replaces: bool, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         let key = self.library.new_key();
-        let source = from.and_then(|k| self.show.types.iter().find(|t| t.key == k).cloned().or_else(|| self.library.get(k)));
+        let source = from.and_then(|k| self.desk.show.types.iter().find(|t| t.key == k).cloned().or_else(|| self.library.get(k)));
         let t = match &source {
             Some(t) => FixtureType { key, model: format!("{} (copy)", t.model), ..t.clone() },
             None => FixtureType {
@@ -363,13 +363,13 @@ impl Console {
     pub(in crate::ui) fn edit_fixture_type(&mut self, key: &str, patched: bool, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         if key == library::HUE {
-            self.set_notice("A Hue light's controls are fixed by the light", false);
+            self.desk.set_notice("A Hue light's controls are fixed by the light", false);
             cx.notify();
             return;
         }
         let builtin = key.starts_with(library::OWN_PREFIX) || key.starts_with("ofl/");
-        if !builtin && (self.library.is_own(key) || self.show.types.iter().any(|t| t.key == key)) {
-            let t = self.show.types.iter().find(|t| t.key == key).cloned().or_else(|| self.library.get(key));
+        if !builtin && (self.library.is_own(key) || self.desk.show.types.iter().any(|t| t.key == key)) {
+            let t = self.desk.show.types.iter().find(|t| t.key == key).cloned().or_else(|| self.library.get(key));
             if let Some(t) = t {
                 self.editor = Some(TypeEditor { original: Some(t.clone()), t, replaces: None, mode: 0, open: None });
                 self.menu = None;
@@ -405,21 +405,21 @@ impl Console {
         self.commit_editing(cx);
         let Some(e) = self.editor.clone() else { return };
         if let Some(p) = e.t.problem() {
-            self.set_notice(p, true);
+            self.desk.set_notice(p, true);
             cx.notify();
             return;
         }
         if let Err(err) = self.library.save(e.t.clone()) {
-            self.set_notice(format!("Not saved: {err}"), true);
+            self.desk.set_notice(format!("Not saved: {err}"), true);
             cx.notify();
             return;
         }
         let old_key = e.replaces.clone().unwrap_or_else(|| e.t.key.clone());
-        let moved: Vec<u32> = self.show.patch.iter().filter(|f| f.type_key == old_key).map(|f| f.channel).collect();
+        let moved: Vec<u32> = self.desk.show.patch.iter().filter(|f| f.type_key == old_key).map(|f| f.channel).collect();
         if !moved.is_empty() {
             let first = e.t.modes[0].name.clone();
             let mut renames: Vec<(u32, Param, Param)> = Vec::new();
-            for f in self.show.patch.iter_mut().filter(|f| moved.contains(&f.channel)) {
+            for f in self.desk.show.patch.iter_mut().filter(|f| moved.contains(&f.channel)) {
                 let before = e.original.as_ref().and_then(|o| o.mode(&f.mode));
                 // A fixture follows its mode through a rename.
                 if e.t.mode(&f.mode).is_none()
@@ -440,19 +440,19 @@ impl Console {
             }
             // Every value is taken out before any is put back, so one
             // rename can never land on another's.
-            for cue in &mut self.show.cues {
+            for cue in &mut self.desk.show.cues {
                 let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some((*channel, *to, cue.moves.get_mut(channel)?.remove(from)?))).collect();
                 for (channel, to, v) in taken {
                     cue.moves.entry(channel).or_default().insert(to, v);
                 }
             }
-            let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some(((*channel, *to), self.engine.programmer.remove(&(*channel, *from))?))).collect();
+            let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some(((*channel, *to), self.desk.engine.programmer.remove(&(*channel, *from))?))).collect();
             for (key, v) in taken {
-                self.engine.programmer.insert(key, v);
+                self.desk.engine.programmer.insert(key, v);
             }
-            self.show.put_type(e.t.clone());
-            self.show.drop_unused_types();
-            self.set_notice(format!("Saved {}", e.t.title()), false);
+            self.desk.show.put_type(e.t.clone());
+            self.desk.show.drop_unused_types();
+            self.desk.set_notice(format!("Saved {}", e.t.title()), false);
             self.changed(cx);
         }
         let query = self.add.query.clone();

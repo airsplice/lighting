@@ -46,7 +46,7 @@ impl Console {
     }
 
     pub(in crate::ui) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.show.patch.iter().map(|f| f.channel).collect();
+        self.selected = self.desk.show.patch.iter().map(|f| f.channel).collect();
         cx.notify();
     }
 
@@ -62,8 +62,8 @@ impl Console {
     /// The controls `p` sets on `channel`: those doing its attribute (for
     /// a shared parameter) and any of that name.
     pub(in crate::ui) fn targets(&self, channel: u32, p: Param) -> Vec<Param> {
-        let mut out = shared_attribute(p).map(|a| self.show.with_attribute(channel, a)).unwrap_or_default();
-        if self.show.has(channel, p) && !out.contains(&p) {
+        let mut out = shared_attribute(p).map(|a| self.desk.show.with_attribute(channel, a)).unwrap_or_default();
+        if self.desk.show.has(channel, p) && !out.contains(&p) {
             out.push(p);
         }
         out
@@ -74,8 +74,8 @@ impl Console {
     pub(in crate::ui) fn selected_params(&self) -> Vec<Param> {
         let mut shared: BTreeSet<Param> = BTreeSet::new();
         let mut rest: Vec<Param> = Vec::new();
-        for f in self.selected.iter().filter_map(|c| self.show.fixture(*c)) {
-            for i in self.show.params(f) {
+        for f in self.selected.iter().filter_map(|c| self.desk.show.fixture(*c)) {
+            for i in self.desk.show.params(f) {
                 let p = shown_as(&i);
                 if shared_attribute(p).is_some() {
                     shared.insert(p);
@@ -91,7 +91,7 @@ impl Console {
     pub(in crate::ui) fn info(&self, p: Param) -> Info {
         self.selected
             .iter()
-            .find_map(|c| self.targets(*c, p).first().and_then(|t| self.show.info(*c, *t)))
+            .find_map(|c| self.targets(*c, p).first().and_then(|t| self.desk.show.info(*c, *t)))
             .map(|i| Info { param: p, ..i })
             .unwrap_or_else(|| Info { param: p, ..Info::virtual_intensity() })
     }
@@ -99,7 +99,7 @@ impl Console {
     /// Set `param` by hand on every selected channel that has it.
     pub(in crate::ui) fn set_param(&mut self, param: Param, value: f32, cx: &mut Context<Self>) {
         self.program(param, value);
-        self.push_frame();
+        self.desk.push_frame();
         cx.notify();
     }
 
@@ -109,7 +109,7 @@ impl Console {
         for &c in &self.selected {
             for t in self.targets(c, param) {
                 // Levels land on a whole step.
-                let v = match self.show.info(c, t) {
+                let v = match self.desk.show.info(c, t) {
                     Some(i) if i.is_level() => (value * i.steps as f32).round() / i.steps as f32,
                     _ => value,
                 };
@@ -122,13 +122,13 @@ impl Console {
     /// Set values: into the cue being edited blind, or the programmer.
     pub(super) fn put(&mut self, values: Look) {
         let Some(n) = self.blind_cue() else {
-            self.engine.programmer.extend(values);
+            self.desk.engine.programmer.extend(values);
             return;
         };
-        let Some(at) = self.show.cues.iter().position(|c| c.number == n) else { return };
-        engine::write(&mut self.show, at, &values);
+        let Some(at) = self.desk.show.cues.iter().position(|c| c.number == n) else { return };
+        engine::write(&mut self.desk.show, at, &values);
         self.doc.edited();
-        self.doc.keep(&self.show);
+        self.doc.keep(&self.desk.show);
     }
 
     /// Whether a channel makes color the picker can set: red, green and
@@ -136,7 +136,7 @@ impl Console {
     pub(in crate::ui) fn has_color(&self, channel: u32) -> bool {
         [Attribute::Red, Attribute::Green, Attribute::Blue, Attribute::Cyan, Attribute::Magenta, Attribute::Yellow]
             .into_iter()
-            .any(|a| !self.show.with_attribute(channel, a).is_empty())
+            .any(|a| !self.desk.show.with_attribute(channel, a).is_empty())
     }
 
     /// Set the selected channels to a color given as red, green and blue.
@@ -144,14 +144,14 @@ impl Console {
     /// it; one with color filters takes cyan, magenta and yellow.
     pub(in crate::ui) fn set_rgb(&mut self, rgb: [f32; 3], cx: &mut Context<Self>) {
         self.program_rgb(rgb);
-        self.push_frame();
+        self.desk.push_frame();
         cx.notify();
     }
 
     pub(super) fn program_rgb(&mut self, rgb: [f32; 3]) {
         let mut look = Look::new();
         for &c in &self.selected {
-            let with = |a: Attribute| self.show.with_attribute(c, a);
+            let with = |a: Attribute| self.desk.show.with_attribute(c, a);
             let emitters = [with(Attribute::Red), with(Attribute::Green), with(Attribute::Blue), with(Attribute::White)];
             let values: Vec<f32> = if emitters[3].is_empty() { rgb.to_vec() } else { color::rgb_to_rgbw(rgb).to_vec() };
             let mut set = |params: &[Param], v: f32| {
@@ -188,12 +188,12 @@ impl Console {
         if !self.has_color(c) {
             return None;
         }
-        let get = |a: Attribute, home: f32| self.show.with_attribute(c, a).first().map_or(home, |p| look.get(&(c, *p)).copied().unwrap_or(home));
-        if self.show.with_attribute(c, Attribute::Red).is_empty() && self.show.with_attribute(c, Attribute::Blue).is_empty() {
+        let get = |a: Attribute, home: f32| self.desk.show.with_attribute(c, a).first().map_or(home, |p| look.get(&(c, *p)).copied().unwrap_or(home));
+        if self.desk.show.with_attribute(c, Attribute::Red).is_empty() && self.desk.show.with_attribute(c, Attribute::Blue).is_empty() {
             return Some([1.0 - get(Attribute::Cyan, 0.0), 1.0 - get(Attribute::Magenta, 0.0), 1.0 - get(Attribute::Yellow, 0.0)]);
         }
         let rgb = [get(Attribute::Red, 1.0), get(Attribute::Green, 1.0), get(Attribute::Blue, 1.0)];
-        Some(if self.show.with_attribute(c, Attribute::White).is_empty() { rgb } else { color::rgbw_to_rgb([rgb[0], rgb[1], rgb[2], get(Attribute::White, 1.0)]) })
+        Some(if self.desk.show.with_attribute(c, Attribute::White).is_empty() { rgb } else { color::rgbw_to_rgb([rgb[0], rgb[1], rgb[2], get(Attribute::White, 1.0)]) })
     }
 
     /// The shown color as hue, saturation and brightness. Greys and black
@@ -237,7 +237,7 @@ impl Console {
 
     /// Whether `param` is set by hand on a selected channel.
     pub(in crate::ui) fn is_manual(&self, param: Param) -> bool {
-        self.selected.iter().any(|c| self.targets(*c, param).iter().any(|t| self.engine.programmer.contains_key(&(*c, *t))))
+        self.selected.iter().any(|c| self.targets(*c, param).iter().any(|t| self.desk.engine.programmer.contains_key(&(*c, *t))))
     }
 
     pub(in crate::ui) fn set_color_mode(&mut self, mode: ColorMode, cx: &mut Context<Self>) {

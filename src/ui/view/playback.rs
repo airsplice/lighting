@@ -5,12 +5,12 @@ use super::*;
 impl Console {
     pub(super) fn render_playback(&self, cx: &mut Context<Self>) -> AnyElement {
         let now = self.now();
-        let active = self.engine.active_cue(&self.show);
-        let pending = self.engine.pending(&self.show);
+        let active = self.desk.engine.active_cue(&self.desk.show);
+        let pending = self.desk.engine.pending(&self.desk.show);
         let describe = |c: Option<&crate::show::Cue>| c.map_or("None".to_string(), |c| if c.label.is_empty() { c.number.to_string() } else { format!("{}  {}", c.number, c.label) });
-        let progress = self.engine.progress(now);
-        let master = self.engine.grand_master;
-        let blackout = self.engine.blackout;
+        let progress = self.desk.engine.progress(now);
+        let master = self.desk.engine.grand_master;
+        let blackout = self.desk.engine.blackout;
         div()
             .h(px(64.))
             .flex_none()

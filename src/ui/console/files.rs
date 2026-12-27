@@ -8,7 +8,7 @@ use super::*;
 
 impl Console {
     pub(super) fn is_empty(&self) -> bool {
-        self.show.patch.is_empty() && self.show.cues.is_empty()
+        self.desk.show.patch.is_empty() && self.desk.show.cues.is_empty()
     }
 
     /// Replace the show, asking first unless there is nothing to lose.
@@ -67,7 +67,7 @@ impl Console {
             let _ = this.update_in(cx, |this, window, cx| match loaded {
                 Ok(show) => this.replace_show(show, Some(path), window, cx),
                 Err(e) => {
-                    this.set_notice(format!("Not opened: {e}"), true);
+                    this.desk.set_notice(format!("Not opened: {e}"), true);
                     cx.notify();
                 }
             });
@@ -107,7 +107,7 @@ impl Console {
                     Ok(Some(path)) => this.save_to(&path, cx),
                     Ok(None) => cx.notify(),
                     Err(e) => {
-                        this.set_notice(format!("Not saved: {e}"), true);
+                        this.desk.set_notice(format!("Not saved: {e}"), true);
                         cx.notify();
                     }
                 }
@@ -122,7 +122,7 @@ impl Console {
     /// `save_done`. Saves run one at a time, in the order asked for.
     pub(in crate::ui) fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) {
         let path = Document::file_for(path);
-        let job = SaveJob { show: (*self.show).clone(), path, edits: self.doc.edits, replaced: self.doc.replaced };
+        let job = SaveJob { show: (*self.desk.show).clone(), path, edits: self.doc.edits, replaced: self.doc.replaced };
         // A save waiting for the one under way, to the same file, is
         // overtaken by this newer one.
         self.saves.queue.retain(|queued| queued.path != job.path);
@@ -154,13 +154,13 @@ impl Console {
         self.saves.busy.store(false, Ordering::Release);
         match result {
             Ok(()) => {
-                self.set_notice(format!("Saved {}", path.display()), false);
+                self.desk.set_notice(format!("Saved {}", path.display()), false);
                 if self.doc.replaced == replaced {
                     self.doc.file = Some(path);
                     self.doc.dirty = self.doc.dirty && self.doc.edits != edits;
                 }
             }
-            Err(e) => self.set_notice(format!("Not saved: {e}"), true),
+            Err(e) => self.desk.set_notice(format!("Not saved: {e}"), true),
         }
         self.persist(cx);
         self.save_next(cx);

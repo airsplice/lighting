@@ -9,23 +9,12 @@ impl Console {
 
     /// GO, from the key, the button or a remote.
     pub(in crate::ui) fn go_next(&mut self, cx: &mut Context<Self>) {
-        self.playing(|c| {
-            let now = c.now();
-            match c.engine.go(&c.show, now) {
-                Some(n) => c.fire(n),
-                None => c.set_notice(crate::playback::no_next(&c.show), false),
-            }
-        });
+        self.desk.go();
         cx.notify();
     }
 
     pub(in crate::ui) fn go_to(&mut self, number: CueNumber, cx: &mut Context<Self>) {
-        self.playing(|c| {
-            let now = c.now();
-            if let Some(n) = c.engine.go_to(&c.show, number, now) {
-                c.fire(n);
-            }
-        });
+        self.desk.go_to(number);
         cx.notify();
     }
 
@@ -34,10 +23,7 @@ impl Console {
     }
 
     pub(in crate::ui) fn go_back(&mut self, cx: &mut Context<Self>) {
-        self.playing(|c| {
-            let now = c.now();
-            c.engine.back(&c.show, now);
-        });
+        self.desk.back();
         cx.notify();
     }
 
@@ -46,30 +32,27 @@ impl Console {
     }
 
     pub(in crate::ui) fn release_cues(&mut self, cx: &mut Context<Self>) {
-        self.playing(|c| {
-            let now = c.now();
-            c.engine.release(&c.show, now);
-        });
+        self.desk.release();
         cx.notify();
     }
 
     pub(in crate::ui) fn record(&mut self, _: &Record, _: &mut Window, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         if let Some(n) = self.blind_cue() {
-            self.set_notice(format!("Editing cue {n} blind: changes are already in it"), false);
+            self.desk.set_notice(format!("Editing cue {n} blind: changes are already in it"), false);
             cx.notify();
             return;
         }
-        let after = self.cue_selected.filter(|n| self.show.cues.iter().any(|c| c.number == *n));
+        let after = self.cue_selected.filter(|n| self.desk.show.cues.iter().any(|c| c.number == *n));
         match self.playing(|c| {
             let now = c.now();
-            c.engine.record(&mut c.show, after, now)
+            c.desk.engine.record(&mut c.desk.show, after, now)
         }) {
             Ok(n) => {
                 self.cue_selected = Some(n);
-                self.set_notice(self.stored_notice("Recorded", n), false);
+                self.desk.set_notice(self.stored_notice("Recorded", n), false);
             }
-            Err(e) => self.set_notice(e.to_string(), true),
+            Err(e) => self.desk.set_notice(e.to_string(), true),
         }
         self.changed(cx);
     }
@@ -77,30 +60,30 @@ impl Console {
     /// The cue Update adds to: the one open in the cue editor, or else
     /// the active one.
     pub(in crate::ui) fn update_target(&self) -> Option<CueNumber> {
-        self.cue_selected.filter(|n| self.show.cues.iter().any(|c| c.number == *n)).or(self.engine.active())
+        self.cue_selected.filter(|n| self.desk.show.cues.iter().any(|c| c.number == *n)).or(self.desk.engine.active())
     }
 
     pub(in crate::ui) fn update(&mut self, _: &Update, _: &mut Window, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         if let Some(n) = self.blind_cue() {
-            self.set_notice(format!("Editing cue {n} blind: changes are already in it"), false);
+            self.desk.set_notice(format!("Editing cue {n} blind: changes are already in it"), false);
             cx.notify();
             return;
         }
         let target = self.update_target();
         match self.playing(|c| {
             let now = c.now();
-            c.engine.update(&mut c.show, target, now)
+            c.desk.engine.update(&mut c.desk.show, target, now)
         }) {
-            Ok(n) => self.set_notice(self.stored_notice("Updated", n), false),
-            Err(e) => self.set_notice(e.to_string(), true),
+            Ok(n) => self.desk.set_notice(self.stored_notice("Updated", n), false),
+            Err(e) => self.desk.set_notice(e.to_string(), true),
         }
         self.changed(cx);
     }
 
     /// What Record or Update says: whether what was set is still on stage.
     pub(super) fn stored_notice(&self, what: &str, n: CueNumber) -> String {
-        if self.engine.programmer.is_empty() {
+        if self.desk.engine.programmer.is_empty() {
             format!("{what} cue {n}")
         } else {
             format!("{what} cue {n}. What you set stays on stage until you Clear.")
@@ -108,18 +91,18 @@ impl Console {
     }
 
     pub(in crate::ui) fn clear_programmer(&mut self, _: &ClearProgrammer, _: &mut Window, cx: &mut Context<Self>) {
-        self.engine.programmer.clear();
-        self.push_frame();
+        self.desk.engine.programmer.clear();
+        self.desk.push_frame();
         cx.notify();
     }
 
     pub(in crate::ui) fn set_blackout(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.playing(|c| c.engine.blackout = on);
+        self.playing(|c| c.desk.engine.blackout = on);
         cx.notify();
     }
 
     pub(in crate::ui) fn set_master(&mut self, level: f32, cx: &mut Context<Self>) {
-        self.playing(|c| c.engine.grand_master = level.clamp(0.0, 1.0));
+        self.playing(|c| c.desk.engine.grand_master = level.clamp(0.0, 1.0));
         cx.notify();
     }
 }

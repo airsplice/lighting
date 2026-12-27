@@ -11,9 +11,9 @@ fn a_cue_is_named_and_timed_by_typing(cx: &mut gpui::TestAppContext) {
     click(cx, "field-CueLabel", Modifiers::none());
     cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
     cx.simulate_keystrokes("s h a d e space 2 enter");
-    let cue = |cx: &mut VisualTestContext| view.read_with(cx, |c, _| c.show.cues.iter().find(|q| q.number == CueNumber::whole(2)).cloned().unwrap());
+    let cue = |cx: &mut VisualTestContext| view.read_with(cx, |c, _| c.desk.show.cues.iter().find(|q| q.number == CueNumber::whole(2)).cloned().unwrap());
     assert_eq!(cue(cx).label, "shade 2");
-    assert_eq!(view.read_with(cx, |c, _| c.engine.active()), None, "space typed a space, not GO");
+    assert_eq!(view.read_with(cx, |c, _| c.desk.engine.active()), None, "space typed a space, not GO");
 
     view.update(cx, |c, cx| c.start_editing(Field::CueFade, cx));
     cx.simulate_keystrokes("backspace 1 . 5 tab");
@@ -42,7 +42,7 @@ fn a_cue_is_named_and_timed_by_typing(cx: &mut gpui::TestAppContext) {
     // Renumbering keeps the list in order.
     view.update(cx, |c, cx| c.start_editing(Field::CueNumber, cx));
     cx.simulate_keystrokes("backspace 9 enter");
-    let numbers = view.read_with(cx, |c, _| c.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>());
+    let numbers = view.read_with(cx, |c, _| c.desk.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>());
     assert_eq!(numbers, ["1", "3", "9"]);
     assert_eq!(view.read_with(cx, |c, _| c.cue_selected), Some(CueNumber::whole(9)));
 }
@@ -62,12 +62,12 @@ fn renumbering_the_cues_asks_first(cx: &mut gpui::TestAppContext) {
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |c, _| c.show.cues[2].number), CueNumber::whole(8));
+    assert_eq!(view.read_with(cx, |c, _| c.desk.show.cues[2].number), CueNumber::whole(8));
     click(cx, "renumber", Modifiers::none());
     cx.simulate_prompt_answer("Renumber");
     cx.run_until_parked();
     view.read_with(cx, |c, _| {
-        assert_eq!(c.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>(), ["1", "2", "3"]);
+        assert_eq!(c.desk.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>(), ["1", "2", "3"]);
         assert_eq!(c.cue_selected, Some(CueNumber::whole(3)), "the open cue follows");
     });
     // Already 1 to 3: nothing to ask.
@@ -81,8 +81,8 @@ fn a_cue_is_edited_blind_without_playing_it(cx: &mut gpui::TestAppContext) {
     with_demo(&view, cx);
     cx.simulate_keystrokes("space");
     set_time(&view, cx, 10.0);
-    view.update(cx, |c, _| c.push_frame());
-    let stage = view.read_with(cx, |c, _| c.output.frame().universes.clone());
+    view.update(cx, |c, _| c.desk.push_frame());
+    let stage = view.read_with(cx, |c, _| c.desk.output.frame().universes.clone());
     // Open cue 2 and edit it blind: the channels show its look.
     click(cx, "cue 2", Modifiers::none());
     click(cx, "blind", Modifiers::none());
@@ -94,21 +94,21 @@ fn a_cue_is_edited_blind_without_playing_it(cx: &mut gpui::TestAppContext) {
     click(cx, "tile 11", Modifiers::none());
     click(cx, "swatch Red", Modifiers::none());
     view.read_with(cx, |c, _| {
-        assert_eq!(c.show.cues[1].moves[&4][&Param::INTENSITY], 0.3);
-        assert_eq!(c.show.cues[1].moves[&11][&Param::RED], 1.0);
-        assert!(c.engine.programmer.is_empty());
+        assert_eq!(c.desk.show.cues[1].moves[&4][&Param::INTENSITY], 0.3);
+        assert_eq!(c.desk.show.cues[1].moves[&11][&Param::RED], 1.0);
+        assert!(c.desk.engine.programmer.is_empty());
         assert!(c.doc.dirty);
-        assert_eq!(c.output.frame().universes, stage, "the stage is untouched");
-        assert_eq!(c.engine.active(), Some(CueNumber::whole(1)));
+        assert_eq!(c.desk.output.frame().universes, stage, "the stage is untouched");
+        assert_eq!(c.desk.engine.active(), Some(CueNumber::whole(1)));
     });
     // Cue 3 keeps its look: it held its own values already.
-    assert_eq!(view.read_with(cx, |c, _| engine::tracked(&c.show, Some(CueNumber::whole(3)))[&(4, Param::INTENSITY)]), 0.0);
+    assert_eq!(view.read_with(cx, |c, _| engine::tracked(&c.desk.show, Some(CueNumber::whole(3)))[&(4, Param::INTENSITY)]), 0.0);
     // Another cue opened while blind is edited blind too.
     click(cx, "cue 3", Modifiers::none());
     assert_eq!(view.read_with(cx, |c, _| c.blind_cue()), Some(CueNumber::whole(3)));
     // Record and Update say the changes are in already.
     cx.simulate_keystrokes("secondary-r");
-    assert_eq!(view.read_with(cx, |c, _| c.show.cues.len()), 3);
+    assert_eq!(view.read_with(cx, |c, _| c.desk.show.cues.len()), 3);
     // Done: back to the stage.
     cx.simulate_keystrokes("secondary-b");
     assert_eq!(view.read_with(cx, |c, _| (c.blind, c.shown_value(Param::INTENSITY))), (false, Some(0.5)), "wash 1 on stage in cue 1");

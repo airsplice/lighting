@@ -81,7 +81,7 @@ impl Console {
         self.commit_editing(cx);
         self.remote.settings.osc = on;
         self.remote.restart();
-        self.playback.listen(self.remote.commands());
+        self.desk.playback.listen(self.remote.commands());
         self.remote.save();
         cx.notify();
     }
@@ -89,7 +89,7 @@ impl Console {
     pub(super) fn set_remote_port(&mut self, port: u16) {
         self.remote.settings.osc_port = port;
         self.remote.restart();
-        self.playback.listen(self.remote.commands());
+        self.desk.playback.listen(self.remote.commands());
         self.remote.save();
     }
 }

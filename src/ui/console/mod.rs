@@ -3,13 +3,14 @@
 //! programmer on the right, playback along the bottom. Drawing is in
 //! `ui::view`.
 //!
-//! `Console` is the root: it owns the show, the playback engine and the
-//! output, and the models below, and coordinates between them. What goes
-//! out is not worked out here, though: the DMX thread plays from a copy of
-//! the engine and the show (see `crate::playback`), which `push_frame`
-//! keeps up to date, so the levels never wait for the window. The models
-//! hold their own state and logic and need no window, so their tests are
-//! plain unit tests:
+//! `Console` is the root. The show, the playback engine and the output
+//! are its `Desk` (`crate::desk`), which needs no window: the console turns
+//! what the user does into calls on it and draws it. What goes out is not
+//! worked out here either: the DMX thread plays from a copy of the engine
+//! and the show (see `crate::playback`), which `Desk::push_frame` keeps up
+//! to date, so the levels never wait for the window. The models below hold
+//! the window's own state and logic and need no window either, so their
+//! tests are plain unit tests:
 //!
 //! | Model | Holds |
 //! |---|---|
@@ -43,7 +44,6 @@ mod typing;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use gpui::{App, Context, FocusHandle, KeyBinding, KeyDownEvent, PathPromptOptions, Pixels, Point, PromptLevel, Task, Window, actions};
 
@@ -59,11 +59,11 @@ pub use stage::Remembered;
 
 use super::color;
 use super::widgets::BoundsCell;
+use crate::desk::Desk;
 use crate::engine::{self, Engine, Key, Look};
 use crate::output::Output;
-use crate::playback::Playback;
 use crate::show::library::Library;
-use crate::show::{self, CueNumber, MscFormat, Param, Protocol, Show, Watched};
+use crate::show::{self, CueNumber, MscFormat, Param, Protocol, Show};
 use airsplice_fixture::Destination;
 
 actions!(
@@ -128,23 +128,11 @@ pub enum View {
 }
 
 pub struct Console {
-    pub(super) show: Watched,
-    pub(super) engine: Engine,
-    pub(super) output: Output,
-    /// The output side's copy of the engine and the show, played by the
-    /// DMX thread.
-    pub(super) playback: Playback,
-    /// How deep in `playing` the console is: while it is, playback starts
-    /// nothing by itself.
-    holding: u32,
-    /// Playback moved by itself (a follow, the remote) and the window has
-    /// not been drawn since.
-    news: bool,
+    /// The show, the engine and the output: what the window draws and
+    /// what the user's actions move.
+    pub(super) desk: Desk,
     /// The file the show came from, unsaved changes, the working show.
     pub(super) doc: Document,
-    epoch: Instant,
-    #[cfg(test)]
-    pub(super) fake_now: Option<f64>,
     pub(super) focus: FocusHandle,
     pub(super) view: View,
     pub(super) selected: BTreeSet<u32>,
@@ -181,8 +169,6 @@ pub struct Console {
     pub(super) remote: remote::Remote,
     /// Saves to show files, under way and waiting.
     pub(super) saves: files::Saves,
-    /// A message for the status bar: what a cue sent, or what went wrong.
-    pub(super) notice: Option<(String, bool)>,
     /// The Live view's grid of tiles: where it is scrolled and how wide it was.
     pub(super) live: LiveGrid,
     /// Playback was moving at the last tick, so the view is redrawn.
@@ -236,16 +222,8 @@ impl Console {
             }
         });
         let mut console = Console {
-            show: Watched::default(),
-            engine: Engine::new(),
-            output,
-            playback: Playback::new(),
-            holding: 0,
-            news: false,
+            desk: Desk::new(output),
             doc,
-            epoch: Instant::now(),
-            #[cfg(test)]
-            fake_now: None,
             focus,
             view: View::Live,
             selected: BTreeSet::new(),
@@ -268,7 +246,6 @@ impl Console {
             remembered,
             remote,
             saves: files::Saves::default(),
-            notice: None,
             live: LiveGrid::default(),
             was_busy: false,
             dmx_error: None,
@@ -278,39 +255,25 @@ impl Console {
         console.search_library("");
         console.add.t = console.library.get("airsplice/dimmer");
         console.refresh_ports(cx);
-        console.output.set_hue_bridges(&console.bridges.paired);
+        console.desk.output.set_hue_bridges(&console.bridges.paired);
         console.load_show(show);
         let problems = [console.doc.problem.take(), console.remembered.problem.take(), console.remote.set_aside.take(), console.bridges.problem.take()];
-        problems.into_iter().for_each(|problem| console.report(problem));
+        problems.into_iter().for_each(|problem| console.desk.report(problem));
         if let Some(stage) = stage {
-            console.playing(|c| c.engine = Engine::restore(&c.show, stage));
+            console.playing(|c| c.desk.engine = Engine::restore(&c.desk.show, stage));
         }
         console.doc.dirty = dirty;
-        console.playback.listen(console.remote.commands());
-        // From here the DMX thread keeps playback's time, on this clock.
-        if !console.output.is_silent() {
-            let (playback, epoch) = (console.playback.clone(), console.epoch);
-            console.output.drive(move |wire| playback.step(|| epoch.elapsed().as_secs_f64(), wire));
-        }
+        console.desk.playback.listen(console.remote.commands());
         console
     }
 
     pub(super) fn now(&self) -> f64 {
-        #[cfg(test)]
-        if let Some(t) = self.fake_now {
-            return t;
-        }
-        self.epoch.elapsed().as_secs_f64()
+        self.desk.now()
     }
 
     /// Put a show in place, with nothing active and nothing set.
     fn load_show(&mut self, show: Show) {
-        // The new show's OSC and MIDI fixtures are sent their values afresh.
-        self.output.forget_fixtures();
-        self.playing(|c| {
-            c.show = show.into();
-            c.engine = Engine::new();
-        });
+        self.desk.load_show(show);
         self.selected.clear();
         self.cue_selected = None;
         self.blind = false;
@@ -321,8 +284,8 @@ impl Console {
     }
 
     fn reset_add_form(&mut self) {
-        self.add.channel = self.show.next_channel();
-        self.add.address = self.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
+        self.add.channel = self.desk.show.next_channel();
+        self.add.address = self.desk.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
     }
 
     /// The show changed: keep it, and redraw.
@@ -333,93 +296,42 @@ impl Console {
 
     /// Keep the working show between launches, and redraw.
     fn persist(&mut self, cx: &mut Context<Self>) {
-        self.doc.keep(&self.show);
-        self.push_frame();
+        self.doc.keep(&self.desk.show);
+        self.desk.push_frame();
         cx.notify();
     }
 
-    /// Hand the DMX thread's playback the stage as it is now. It works out
-    /// the levels from it, at every interval, by itself.
-    pub(super) fn push_frame(&mut self) {
-        self.exchange();
-        // No DMX thread (a test's console): the levels are worked out here.
-        if self.output.is_silent() && self.holding == 0 {
-            self.playback.render(self.now(), &self.output);
-        }
-    }
-
-    /// Take in what playback did by itself since the last time (a follow,
-    /// what the remote asked for), then give it the engine and the show as
-    /// they are here.
-    fn exchange(&mut self) {
-        let news = self.playback.publish(&mut self.engine, &self.show, self.holding > 0);
-        self.news |= news.is_any();
-        for notice in news.notices {
-            self.notice = notice;
-        }
-    }
-
-    /// Do something that moves playback from here (GO, BACK, Record, the
-    /// master: anything but setting values by hand). It is done to the
-    /// stage as playback has it now, and playback starts nothing by itself
-    /// meanwhile, so a follow that falls due at the same instant goes
-    /// either before `f` or after it, never across it.
+    /// Do something that moves playback from here (see `Desk::playing`),
+    /// with the whole console at hand.
     pub(super) fn playing<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.holding += 1;
-        self.exchange();
+        self.desk.hold();
         let done = f(self);
-        self.holding -= 1;
-        self.push_frame();
+        self.desk.unhold();
         done
     }
 
     /// What the window does every `DMX_INTERVAL`. Nothing on the way out
     /// waits for it: fades, follows and the remote are the DMX thread's.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let now = self.now();
-        // No DMX thread (a test's console): its work is done here.
-        if self.output.is_silent() {
-            self.playback.step(|| now, &self.output);
-        }
-        self.engine.settle(now);
-        self.exchange();
-        let busy = self.engine.is_busy(now) || self.pointer.drag.is_some();
+        let busy = self.desk.tick() || self.pointer.drag.is_some();
         self.keep_stage(false);
         // The Open Fixture Library, read off this thread, is in the search.
         let arrived = self.library.arrived();
         if arrived {
             self.add.found = self.library.search(&self.add.query);
         }
-        let dmx_error = self.output.dmx_error();
+        let dmx_error = self.desk.output.dmx_error();
         let dmx_changed = dmx_error != self.dmx_error;
         self.dmx_error = dmx_error;
-        if arrived || dmx_changed || self.tick_hue() || std::mem::take(&mut self.news) || busy || self.was_busy {
+        if arrived || dmx_changed || self.tick_hue() || self.desk.take_news() || busy || self.was_busy {
             cx.notify();
         }
         self.was_busy = busy;
     }
 
-    /// Send what cue `number` triggers, off this thread: what was sent is
-    /// said when playback's news is next taken in. Called inside `playing`,
-    /// so playback has the show as it is here.
-    fn fire(&mut self, number: CueNumber) {
-        if self.show.cues.iter().any(|c| c.number == number) {
-            self.playback.trigger(number, &self.output);
-        }
-    }
-
-    /// Say that a file kept from last time was set aside, after any other
-    /// that was: each is a file the operator may want back.
+    /// Say that a file kept from last time was set aside (`Desk::report`).
     pub fn report(&mut self, problem: Option<String>) {
-        let Some(problem) = problem else { return };
-        self.notice = Some(match self.notice.take() {
-            Some((before, true)) => (format!("{before}; {problem}"), true),
-            _ => (problem, true),
-        });
-    }
-
-    pub(super) fn set_notice(&mut self, text: impl Into<String>, error: bool) {
-        self.notice = Some((text.into(), error));
+        self.desk.report(problem);
     }
 
     pub(super) fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
@@ -446,8 +358,8 @@ impl Console {
     /// Where each selected parameter's value comes from, for coloring.
     pub(super) fn source(&self, key: Key) -> crate::engine::Source {
         match self.blind_cue() {
-            Some(n) => self.engine.cue_source(&self.show, key, n),
-            None => self.engine.source(&self.show, key),
+            Some(n) => self.desk.engine.cue_source(&self.desk.show, key, n),
+            None => self.desk.engine.source(&self.desk.show, key),
         }
     }
 }

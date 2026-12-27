@@ -7,14 +7,14 @@ impl Console {
     pub(super) fn render_cues(&self, cx: &mut Context<Self>) -> AnyElement {
         // Only the rows in sight are made: a festival's list is thousands of cues,
         // and each would be made again every frame a fade runs.
-        let list = gpui::uniform_list("cue-list", self.show.cues.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+        let list = gpui::uniform_list("cue-list", self.desk.show.cues.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
             let now = this.now();
-            let active = this.engine.active();
-            let pending = this.engine.pending(&this.show).map(|c| c.number);
-            let progress = this.engine.progress(now);
-            let end = range.end.min(this.show.cues.len());
+            let active = this.desk.engine.active();
+            let pending = this.desk.engine.pending(&this.desk.show).map(|c| c.number);
+            let progress = this.desk.engine.progress(now);
+            let end = range.end.min(this.desk.show.cues.len());
             let start = range.start.min(end);
-            this.show.cues[start..end].iter().enumerate().map(|(i, cue)| this.cue_row(start + i, cue, active, pending, progress, cx)).collect::<Vec<_>>()
+            this.desk.show.cues[start..end].iter().enumerate().map(|(i, cue)| this.cue_row(start + i, cue, active, pending, progress, cx)).collect::<Vec<_>>()
         }))
         .flex_1()
         .min_h_0();
@@ -36,9 +36,9 @@ impl Console {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(heading(format!("CUES  {}", self.show.cues.len())))
+                    .child(heading(format!("CUES  {}", self.desk.show.cues.len())))
                     .child(div().flex_1())
-                    .when(self.show.cues.len() > 1, |el| {
+                    .when(self.desk.show.cues.len() > 1, |el| {
                         el.child(
                             div()
                                 .id("renumber")
@@ -60,7 +60,7 @@ impl Console {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .when(self.show.cues.is_empty(), |el| {
+                    .when(self.desk.show.cues.is_empty(), |el| {
                         el.child(div().px(px(10.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Set some levels, then press Record to make cue 1."))
                     })
                     .child(list),
@@ -114,7 +114,7 @@ impl Console {
 
     pub(super) fn render_cue_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let number = self.cue_selected?;
-        self.show.cues.iter().find(|c| c.number == number)?;
+        self.desk.show.cues.iter().find(|c| c.number == number)?;
         let row = |label: &str, field: Field, placeholder: &str, cx: &mut Context<Self>| {
             div()
                 .flex()

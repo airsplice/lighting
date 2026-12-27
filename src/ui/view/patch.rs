@@ -22,7 +22,7 @@ impl Console {
         if self.editor.is_some() {
             return self.render_fixture_editor(cx);
         }
-        let conflicts = self.show.conflicts();
+        let conflicts = self.desk.show.conflicts();
         let chosen = self.add.t.as_ref().map(|t| t.key.clone());
         // The whole library is hundreds of types: only the rows in sight
         // are made.
@@ -131,14 +131,15 @@ impl Console {
             }
         };
         let rows = self
+            .desk
             .show
             .patch
             .iter()
             .map(|f| {
                 let channel = f.channel;
                 let conflict = conflicts.contains(&channel);
-                let t = self.show.type_of(f);
-                let type_text = match (t, self.show.mode_of(f)) {
+                let t = self.desk.show.type_of(f);
+                let type_text = match (t, self.desk.show.mode_of(f)) {
                     (Some(t), Some(m)) if t.modes.len() > 1 => format!("{}, {}", t.title(), m.name),
                     (Some(t), Some(_)) => t.title(),
                     (Some(t), None) => format!("{}, no mode {}", t.title(), f.mode),
@@ -181,7 +182,7 @@ impl Console {
                             .into_any_element(),
                     ],
                 };
-                let status = match self.show.last_address(f) {
+                let status = match self.desk.show.last_address(f) {
                     _ if conflict => "Overlaps".to_string(),
                     Some(last) => format!("to {last}"),
                     None => String::new(),
@@ -294,7 +295,7 @@ impl Console {
                             .child(header("TYPE", Some(TYPE)))
                             .map(|el| {
                                 // DMX fixtures' universe and address; others' host and port, or output and channel.
-                                if self.show.patch.iter().all(|f| f.dmx().is_some()) {
+                                if self.desk.show.patch.iter().all(|f| f.dmx().is_some()) {
                                     el.child(header("UNIVERSE", Some(PLACE))).child(header("ADDRESS", Some(PLACE)))
                                 } else {
                                     el.child(header("WHERE", Some(PLACE * 2. + 10.)))
@@ -303,7 +304,7 @@ impl Console {
                             .child(header("", Some(STATUS)))
                             .child(div().w(px(24.)).flex_none()),
                     )
-                    .when(self.show.patch.is_empty(), |el| el.child(div().px(px(8.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Nothing patched yet.")))
+                    .when(self.desk.show.patch.is_empty(), |el| el.child(div().px(px(8.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Nothing patched yet.")))
                     .children(rows),
             )
             .into_any_element()
@@ -332,7 +333,7 @@ impl Console {
                 if patched.is_some() { el.opacity(0.5) } else { el.on_click(cx.listener(move |this, _, _, cx| this.toggle_hue_light(&bridge, &light, cx))) }
             });
             let lights: Vec<_> = lights.collect();
-            let none = lights.is_empty().then(|| note(self.output.hue_problem(&b.id).unwrap_or_else(|| "No lights found".into())));
+            let none = lights.is_empty().then(|| note(self.desk.output.hue_problem(&b.id).unwrap_or_else(|| "No lights found".into())));
             div().flex().flex_col().gap(px(4.)).child(div().text_xs().text_color(Theme::text_muted()).child(b.name.clone())).child(div().flex().flex_wrap().gap(px(4.)).children(lights).children(none))
         });
         div().flex().flex_col().gap(px(8.)).child(div().id("hue-lights").max_h(px(120.)).overflow_y_scroll().flex().flex_col().gap(px(8.)).children(bridges))

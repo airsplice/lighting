@@ -362,6 +362,12 @@ impl Wire {
         self.silent
     }
 
+    /// There is a DMX thread, which steps whoever drives it; without one
+    /// (a test's output), whoever holds the output steps playback itself.
+    pub fn has_thread(&self) -> bool {
+        self.beside
+    }
+
     /// The levels to send from now on.
     pub fn set_frame(&self, frame: Frame) {
         if !self.silent {

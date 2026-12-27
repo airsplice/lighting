@@ -82,7 +82,7 @@ impl Console {
         if !self.remembered.on || !(now || self.remembered.at.is_none_or(|at| at.elapsed() >= EVERY)) {
             return;
         }
-        let stage = self.engine.stage();
+        let stage = self.desk.engine.stage();
         if stage != self.remembered.kept {
             self.remembered.write(stage);
         }
@@ -93,7 +93,7 @@ impl Console {
         self.commit_editing(cx);
         self.remembered.on = on;
         // Off, nothing of the stage stays on disk.
-        self.remembered.write(if on { self.engine.stage() } else { Stage::default() });
+        self.remembered.write(if on { self.desk.engine.stage() } else { Stage::default() });
         cx.notify();
     }
 }

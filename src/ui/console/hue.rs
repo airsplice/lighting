@@ -125,13 +125,13 @@ pub fn mode_for(kind: Kind) -> &'static str {
 impl Console {
     /// The channel a light is patched to.
     pub(in crate::ui) fn hue_channel(&self, bridge: &str, light: &str) -> Option<u32> {
-        self.show.patch.iter().find(|f| matches!(&f.at, Destination::Hue { bridge: b, light: l } if b == bridge && l == light)).map(|f| f.channel)
+        self.desk.show.patch.iter().find(|f| matches!(&f.at, Destination::Hue { bridge: b, light: l } if b == bridge && l == light)).map(|f| f.channel)
     }
 
     /// Pair with the bridge at the address typed.
     pub(in crate::ui) fn pair_hue(&mut self, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        if !self.output.is_silent() {
+        if !self.desk.output.is_silent() {
             match Pairing::start(&self.bridges.host) {
                 Ok(p) => {
                     self.bridges.pairing = Some(p);
@@ -151,9 +151,9 @@ impl Console {
         self.bridges.areas.retain(|(b, _)| b != id);
         self.add.lights.retain(|(b, _)| b != id);
         if let Err(e) = self.bridges.keep() {
-            self.set_notice(format!("Not saved: {e}"), true);
+            self.desk.set_notice(format!("Not saved: {e}"), true);
         }
-        self.output.set_hue_bridges(&self.bridges.paired);
+        self.desk.output.set_hue_bridges(&self.bridges.paired);
         cx.notify();
     }
 
@@ -165,9 +165,9 @@ impl Console {
         let Some(b) = self.bridges.paired.iter_mut().find(|b| b.id == id) else { return };
         b.area = area;
         if let Err(e) = self.bridges.keep() {
-            self.set_notice(format!("Not saved: {e}"), true);
+            self.desk.set_notice(format!("Not saved: {e}"), true);
         }
-        self.output.set_hue_bridges(&self.bridges.paired);
+        self.desk.output.set_hue_bridges(&self.bridges.paired);
         cx.notify();
     }
 
@@ -177,16 +177,16 @@ impl Console {
             self.bridges.status = Some((format!("Paired until you quit, but not saved: {e}"), true));
         }
         self.bridges.host.clear();
-        self.output.set_hue_bridges(&self.bridges.paired);
+        self.desk.output.set_hue_bridges(&self.bridges.paired);
     }
 
     /// Take in what pairing and the bridges have done since the last tick;
     /// whether there was anything.
     pub(super) fn tick_hue(&mut self) -> bool {
-        let mut news = self.output.hue_changed();
+        let mut news = self.desk.output.hue_changed();
         if news {
-            self.bridges.lights = self.output.hue_lights();
-            self.bridges.areas = self.output.hue_areas();
+            self.bridges.lights = self.desk.output.hue_lights();
+            self.bridges.areas = self.desk.output.hue_areas();
         }
         match self.bridges.pairing.as_ref().map(Pairing::progress) {
             Some(Progress::Button) => {
@@ -238,31 +238,31 @@ impl Console {
         let first = self.add.channel;
         let last = first + chosen.len() as u32 - 1;
         // All of them, or none.
-        let mut show = self.show.clone();
+        let mut show = self.desk.show.clone();
         for (channel, (bridge, light)) in (first..).zip(&chosen) {
             show.add_fixtures(&t, mode_for(light.kind), 1, channel, Destination::Hue { bridge: bridge.clone(), light: light.id.clone() }).map_err(|e| e.to_string())?;
             if let Some(f) = show.patch.iter_mut().find(|f| f.channel == channel) {
                 f.name = light.name.clone();
             }
         }
-        self.show = show.into();
+        self.desk.show = show.into();
         self.add.lights.clear();
         Ok(if first == last { format!("Patched channel {first}: {}", chosen[0].1.name) } else { format!("Patched channels {first} thru {last}: Hue lights") })
     }
 
     /// Move a fixture on to the next light like it that is not patched.
     pub(in crate::ui) fn next_hue_light(&mut self, channel: u32, cx: &mut Context<Self>) {
-        let Some(f) = self.show.fixture(channel) else { return };
+        let Some(f) = self.desk.show.fixture(channel) else { return };
         let Destination::Hue { bridge, light } = &f.at else { return };
         let here = self.bridges.lights.iter().position(|(b, l)| b == bridge && l.id == *light).map_or(0, |i| i + 1);
         let (before, after) = self.bridges.lights.split_at(here);
         let next = after.iter().chain(before).find(|(b, l)| mode_for(l.kind) == f.mode && self.hue_channel(b, &l.id).is_none()).cloned();
         let Some((bridge, light)) = next else {
-            self.set_notice("No other Hue light like it to move to", true);
+            self.desk.set_notice("No other Hue light like it to move to", true);
             cx.notify();
             return;
         };
-        if let Some(f) = self.show.patch.iter_mut().find(|f| f.channel == channel) {
+        if let Some(f) = self.desk.show.patch.iter_mut().find(|f| f.channel == channel) {
             f.at = Destination::Hue { bridge, light: light.id };
         }
         self.changed(cx);

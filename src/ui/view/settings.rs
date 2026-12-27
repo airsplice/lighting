@@ -8,7 +8,7 @@ impl Console {
         if !self.settings_open {
             return None;
         }
-        let out = &self.show.output;
+        let out = &self.desk.show.output;
         let row = |label: &str, content: AnyElement| {
             div().min_h(px(32.)).px(px(8.)).flex().items_center().gap(px(10.)).text_sm().child(div().w(px(120.)).flex_none().text_color(Theme::text()).child(label.to_string())).child(div().flex_1().min_w_0().child(content))
         };
@@ -30,7 +30,7 @@ impl Console {
             }))
             .when(self.serial_ports.is_empty(), |el| el.child(div().text_sm().text_color(Theme::text_placeholder()).child("None found")))
             .child(icon_button("usb-refresh", Icon::Refresh, false, cx.listener(|this, _, _, cx| this.refresh_ports(cx))));
-        let midi = match self.output.midi_status() {
+        let midi = match self.desk.output.midi_status() {
             Ok(name) => format!("Other apps on this computer see the MIDI input \"{name}\"."),
             Err(e) => e,
         };
@@ -41,9 +41,9 @@ impl Console {
             .enumerate()
             .map(|(i, b)| {
                 let id = b.id.clone();
-                let problem = self.output.hue_problem(&b.id);
+                let problem = self.desk.output.hue_problem(&b.id);
                 let lights = self.bridges.lights.iter().filter(|(bridge, _)| *bridge == b.id).count();
-                let streaming = if self.output.hue_streaming(&b.id) { ", streaming" } else { "" };
+                let streaming = if self.desk.output.hue_streaming(&b.id) { ", streaming" } else { "" };
                 let state = problem.clone().unwrap_or_else(|| format!("{}, {lights} {}{streaming}", b.host, if lights == 1 { "light" } else { "lights" }));
                 // How its lights are sent: one at a time, or those of an
                 // entertainment area all at once.
@@ -58,7 +58,7 @@ impl Console {
                     .gap(px(6.))
                     .child(way(0, "Standard".into(), None))
                     .children(areas.collect::<Vec<_>>())
-                    .child(icon_button(("hue-look", i), Icon::Refresh, false, cx.listener(|this, _, _, _| this.output.look_for_hue_lights())));
+                    .child(icon_button(("hue-look", i), Icon::Refresh, false, cx.listener(|this, _, _, _| this.desk.output.look_for_hue_lights())));
                 div()
                     .flex()
                     .flex_col()
@@ -130,7 +130,7 @@ impl Console {
                     rows.push(row("Network", self.field_el(Field::DmxInterface, "every network", cx).into_any_element()).into_any_element());
                     rows.push(note("With Send to empty: the network interface to send from, by name (such as en0) or address. Empty sends Art-Net on every network, and sACN where the computer routes multicast.".into()).into_any_element());
                 }
-                rows.extend(self.output.dmx_error().map(|e| note(e).text_color(Theme::warning()).into_any_element()));
+                rows.extend(self.desk.output.dmx_error().map(|e| note(e).text_color(Theme::warning()).into_any_element()));
                 vec![section("Output", rows)]
             }
             SettingsTab::ShowControl => vec![

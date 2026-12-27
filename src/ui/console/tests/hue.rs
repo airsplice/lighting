@@ -29,12 +29,12 @@ fn hue_lights_are_picked_patched_and_lit(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("escape");
     with_lights(&view, cx, &[("c", "Floor", Kind::Color), ("a", "Lamp", Kind::Ambiance), ("w", "Porch", Kind::White), ("c2", "Shelf", Kind::Color)]);
     view.update(cx, |c, cx| c.add_fixtures(cx));
-    assert!(view.read_with(cx, |c, _| c.show.patch.is_empty() && c.notice.as_ref().is_some_and(|n| n.1)), "none chosen");
+    assert!(view.read_with(cx, |c, _| c.desk.show.patch.is_empty() && c.desk.notice.as_ref().is_some_and(|n| n.1)), "none chosen");
     for light in ["hue b1 c", "hue b1 a", "hue b1 w"] {
         click(cx, light, Modifiers::none());
     }
     view.update(cx, |c, cx| c.add_fixtures(cx));
-    let patch = view.read_with(cx, |c, _| c.show.patch.iter().map(|f| (f.channel, f.name.clone(), f.mode.clone())).collect::<Vec<_>>());
+    let patch = view.read_with(cx, |c, _| c.desk.show.patch.iter().map(|f| (f.channel, f.name.clone(), f.mode.clone())).collect::<Vec<_>>());
     assert_eq!(patch, [(1, "Floor".into(), "Color".into()), (2, "Lamp".into(), "White ambiance".into()), (3, "Porch".into(), "White".into())]);
     // One patched already cannot be chosen again.
     click(cx, "hue b1 c", Modifiers::none());
@@ -44,20 +44,20 @@ fn hue_lights_are_picked_patched_and_lit(cx: &mut gpui::TestAppContext) {
         c.selected = [1, 2, 3].into();
         c.set_rgb([1.0, 0.0, 0.0], cx);
         c.set_param(Param::INTENSITY, 1.0, cx);
-        c.engine.grand_master = 0.5;
+        c.desk.engine.grand_master = 0.5;
     });
-    let sent = view.read_with(cx, |c, _| c.engine.render(&c.show, 0.0).hue);
+    let sent = view.read_with(cx, |c, _| c.desk.engine.render(&c.desk.show, 0.0).hue);
     let state = |brightness, color| State { brightness, color };
     assert_eq!(sent, [
         ("b1".into(), "c".into(), state(127, Some(Color::Xy(6401, 3300)))),
         ("b1".into(), "a".into(), state(127, Some(Color::Mirek(370)))),
         ("b1".into(), "w".into(), state(127, None)),
     ]);
-    view.update(cx, |c, _| c.engine.blackout = true);
-    assert!(view.read_with(cx, |c, _| c.engine.render(&c.show, 0.0).hue.iter().all(|(_, _, s)| *s == State::default())));
+    view.update(cx, |c, _| c.desk.engine.blackout = true);
+    assert!(view.read_with(cx, |c, _| c.desk.engine.render(&c.desk.show, 0.0).hue.iter().all(|(_, _, s)| *s == State::default())));
     // A fixture moves on to the next light like it.
     click(cx, "hue-light 1", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.show.patch[0].at.clone()), Destination::Hue { bridge: "b1".into(), light: "c2".into() });
+    assert_eq!(view.read_with(cx, |c, _| c.desk.show.patch[0].at.clone()), Destination::Hue { bridge: "b1".into(), light: "c2".into() });
     // Its type is fixed: no editor.
     click(cx, "patch-type 1", Modifiers::none());
     assert!(view.read_with(cx, |c, _| c.editor.is_none()));
@@ -74,17 +74,17 @@ fn a_show_names_its_lights_and_not_the_bridges_key(cx: &mut gpui::TestAppContext
         c.choose_type(crate::show::library::HUE, cx);
         c.toggle_hue_light("b1", "c", cx);
         c.add_fixtures(cx);
-        c.show.save(&path).unwrap();
+        c.desk.show.save(&path).unwrap();
     });
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("at:\n      hue:\n        bridge: b1\n        light: c\n") && text.contains("hue: brightness"), "{text}");
-    assert_eq!(Show::load(&path).unwrap(), view.read_with(cx, |c, _| c.show.clone()));
+    assert_eq!(Show::load(&path).unwrap(), view.read_with(cx, |c, _| c.desk.show.clone()));
     view.read_with(cx, |c, _| c.doc.flush());
     let working = std::fs::read_to_string(dir.join("working.json")).unwrap();
     assert!(!text.contains("secret") && !working.contains("secret"));
     // Forgotten, its light stays patched.
     view.update(cx, |c, cx| c.forget_hue("b1", cx));
-    view.read_with(cx, |c, _| assert_eq!((c.show.patch.len(), c.bridges.light_name("b1", "c")), (1, "Bridge not paired".into())));
+    view.read_with(cx, |c, _| assert_eq!((c.desk.show.patch.len(), c.bridges.light_name("b1", "c")), (1, "Bridge not paired".into())));
     assert!(!std::fs::read_to_string(dir.join("hue.json")).unwrap().contains("secret"));
     let _ = std::fs::remove_dir_all(dir);
 }

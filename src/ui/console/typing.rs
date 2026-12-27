@@ -5,8 +5,8 @@ use super::*;
 impl Console {
     /// The text a field holds when not being typed in.
     pub(in crate::ui) fn field_text(&self, field: Field) -> String {
-        let cue = self.cue_selected.and_then(|n| self.show.cues.iter().find(|c| c.number == n));
-        let fixture = |c: u32| self.show.fixture(c);
+        let cue = self.cue_selected.and_then(|n| self.desk.show.cues.iter().find(|c| c.number == n));
+        let fixture = |c: u32| self.desk.show.fixture(c);
         let secs = |s: f64| {
             let t = format!("{s:.2}");
             t.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -37,17 +37,17 @@ impl Console {
             Field::AddHost => self.add.host.clone(),
             Field::AddPort => self.add.port.to_string(),
             Field::AddMidiChannel => self.add.midi_channel.to_string(),
-            Field::UsbUniverse => self.show.output.usb_universe.to_string(),
+            Field::UsbUniverse => self.desk.show.output.usb_universe.to_string(),
             Field::Editor(e) => self.editor_text(e),
             Field::AddCount => self.add.count.to_string(),
             Field::AddChannel => self.add.channel.to_string(),
             Field::AddUniverse => self.add.universe.to_string(),
             Field::AddAddress => self.add.address.to_string(),
-            Field::DmxHost => self.show.output.dmx_host.clone(),
-            Field::DmxInterface => self.show.output.dmx_interface.clone(),
-            Field::OscHost => self.show.output.osc_host.clone(),
-            Field::OscPort => self.show.output.osc_port.to_string(),
-            Field::MscDevice => self.show.output.msc_device.to_string(),
+            Field::DmxHost => self.desk.show.output.dmx_host.clone(),
+            Field::DmxInterface => self.desk.show.output.dmx_interface.clone(),
+            Field::OscHost => self.desk.show.output.osc_host.clone(),
+            Field::OscPort => self.desk.show.output.osc_port.to_string(),
+            Field::MscDevice => self.desk.show.output.msc_device.to_string(),
             Field::HueHost => self.bridges.host.clone(),
             Field::RemotePort => self.remote.settings.osc_port.to_string(),
             Field::Param(p) => self.shown_value(p).map(|v| self.info(p).typed(v)).unwrap_or_default(),
@@ -141,7 +141,7 @@ impl Console {
                     self.invalid = None;
                 }
                 if field.is_programmer() {
-                    self.push_frame();
+                    self.desk.push_frame();
                     cx.notify();
                 } else if field.is_local() {
                     cx.notify();
@@ -151,7 +151,7 @@ impl Console {
             }
             Err(e) => {
                 self.invalid = Some(field);
-                self.set_notice(e, true);
+                self.desk.set_notice(e, true);
                 cx.notify();
             }
         }
@@ -179,38 +179,38 @@ impl Console {
                 };
                 self.playing(|c| {
                     let now = c.now();
-                    c.engine.renumber(&mut c.show, from, to, now)
+                    c.desk.engine.renumber(&mut c.desk.show, from, to, now)
                 }).map_err(|e| e.to_string())?;
                 self.cue_selected = Some(to);
             }
             Field::CueLabel | Field::CueFade | Field::CueFollow | Field::CueOsc | Field::CueMsc => {
-                let Some(ix) = cue(&mut self.show) else { return Ok(()) };
+                let Some(ix) = cue(&mut self.desk.show) else { return Ok(()) };
                 match field {
-                    Field::CueLabel => self.show.cues[ix].label = text.into(),
-                    Field::CueFade => self.show.cues[ix].fade = seconds(text)?,
-                    Field::CueFollow => self.show.cues[ix].follow = if text.is_empty() { None } else { Some(seconds(text)?) },
+                    Field::CueLabel => self.desk.show.cues[ix].label = text.into(),
+                    Field::CueFade => self.desk.show.cues[ix].fade = seconds(text)?,
+                    Field::CueFollow => self.desk.show.cues[ix].follow = if text.is_empty() { None } else { Some(seconds(text)?) },
                     Field::CueOsc => {
                         airsplice_remote::osc::parse_text(text)?;
-                        self.show.cues[ix].osc = text.into();
+                        self.desk.show.cues[ix].osc = text.into();
                     }
                     Field::CueMsc => {
                         if !text.is_empty() {
                             airsplice_remote::msc::parse(text, 0, 0)?;
                         }
-                        self.show.cues[ix].msc = text.into();
+                        self.desk.show.cues[ix].msc = text.into();
                     }
                     _ => unreachable!(),
                 }
             }
             Field::FixtureName(c) => {
-                if let Some(f) = self.show.patch.iter_mut().find(|f| f.channel == c) {
+                if let Some(f) = self.desk.show.patch.iter_mut().find(|f| f.channel == c) {
                     f.name = text.into();
                 }
             }
             Field::FixtureUniverse(c) | Field::FixtureAddress(c) | Field::FixtureHost(c) | Field::FixturePort(c) | Field::FixtureMidiChannel(c) => {
-                let protocol = self.show.output.protocol;
-                let footprint = self.show.fixture(c).map_or(1, |f| self.show.footprint(f)).max(1);
-                let Some(f) = self.show.patch.iter_mut().find(|f| f.channel == c) else { return Ok(()) };
+                let protocol = self.desk.show.output.protocol;
+                let footprint = self.desk.show.fixture(c).map_or(1, |f| self.desk.show.footprint(f)).max(1);
+                let Some(f) = self.desk.show.patch.iter_mut().find(|f| f.channel == c) else { return Ok(()) };
                 match (&mut f.at, field) {
                     (Destination::Dmx { universe, .. }, Field::FixtureUniverse(_)) => *universe = number(text, "universe", 1, protocol.max_universe())?,
                     (Destination::Dmx { address, .. }, Field::FixtureAddress(_)) => *address = number(text, "address", 1, 513u16.saturating_sub(footprint).max(1))?,
@@ -229,8 +229,8 @@ impl Console {
             Field::AddCount => self.add.count = number(text, "count", 1, 512)?,
             Field::AddChannel => self.add.channel = number(text, "channel", 1, 99999)?,
             Field::AddUniverse => {
-                self.add.universe = number(text, "universe", 1, self.show.output.protocol.max_universe())?;
-                self.add.address = self.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
+                self.add.universe = number(text, "universe", 1, self.desk.show.output.protocol.max_universe())?;
+                self.add.address = self.desk.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
             }
             Field::AddAddress => self.add.address = number(text, "address", 1, 512)?,
             Field::AddHost => {
@@ -241,30 +241,30 @@ impl Console {
             }
             Field::AddPort => self.add.port = number(text, "port", 1, 65535)?,
             Field::AddMidiChannel => self.add.midi_channel = number(text, "MIDI channel", 1, 16)?,
-            Field::UsbUniverse => self.show.output.usb_universe = number(text, "universe", 1, crate::show::MAX_UNIVERSE)?,
+            Field::UsbUniverse => self.desk.show.output.usb_universe = number(text, "universe", 1, crate::show::MAX_UNIVERSE)?,
             Field::Editor(e) => self.apply_editor_field(e, text)?,
             Field::DmxHost => {
                 if !text.is_empty() {
-                    crate::output::destination(self.show.output.protocol, text, 1)?;
+                    crate::output::destination(self.desk.show.output.protocol, text, 1)?;
                 }
-                self.show.output.dmx_host = text.into();
+                self.desk.show.output.dmx_host = text.into();
             }
             // Any name: an interface not plugged in now may be at the show,
             // and the status bar says when it is not there.
-            Field::DmxInterface => self.show.output.dmx_interface = text.into(),
+            Field::DmxInterface => self.desk.show.output.dmx_interface = text.into(),
             Field::OscHost => {
                 if text.is_empty() {
                     return Err("an OSC host, such as 127.0.0.1".into());
                 }
-                self.show.output.osc_host = text.into();
+                self.desk.show.output.osc_host = text.into();
             }
-            Field::OscPort => self.show.output.osc_port = number(text, "port", 1, 65535)?,
+            Field::OscPort => self.desk.show.output.osc_port = number(text, "port", 1, 65535)?,
             Field::MscDevice => {
                 let d: u8 = number(text, "device ID", 0, 127)?;
                 if (112..127).contains(&d) {
                     return Err("device ID: 0 to 111, or 127 for every device".into());
                 }
-                self.show.output.msc_device = d;
+                self.desk.show.output.msc_device = d;
             }
             Field::HueHost => self.set_hue_host(text)?,
             Field::RemotePort => {

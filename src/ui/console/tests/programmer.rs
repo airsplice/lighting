@@ -14,7 +14,7 @@ fn values_are_typed_into_the_programmer(cx: &mut gpui::TestAppContext) {
     // A number typed with channels selected is their intensity.
     cx.simulate_keystrokes("7 5 enter");
     assert_eq!(programmed(&view, cx, 21, Param::INTENSITY), Some(0.75));
-    assert_eq!(view.read_with(cx, |c, _| c.engine.active()), None, "digits are not GO");
+    assert_eq!(view.read_with(cx, |c, _| c.desk.engine.active()), None, "digits are not GO");
     // Tab moves on to the next value; pan takes a decimal.
     click(cx, "field-Param(Intensity)", Modifiers::none());
     cx.simulate_keystrokes("tab");

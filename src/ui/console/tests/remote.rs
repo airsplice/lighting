@@ -30,18 +30,18 @@ fn osc_runs_playback_once_it_is_switched_on(cx: &mut gpui::TestAppContext) {
         c.remote.settings.osc_port = 0;
         c.set_remote_osc(true, cx);
     });
-    let active = |c: &Console| c.engine.active();
+    let active = |c: &Console| c.desk.engine.active();
     send(&view, cx, "/airsplice/lighting/go", &[], |c| active(c) == Some(CueNumber::whole(1)));
     // A button: its press is GO, its release nothing.
     send(&view, cx, "/airsplice/lighting/go", &[OscArg::Int(1)], |c| active(c) == Some(CueNumber::whole(2)));
     send(&view, cx, "/airsplice/lighting/go", &[OscArg::Int(0)], |_| true);
     send(&view, cx, "/airsplice/lighting/back", &[], |c| active(c) == Some(CueNumber::whole(1)));
     send(&view, cx, "/airsplice/lighting/go/3", &[], |c| active(c) == Some(CueNumber::whole(3)));
-    send(&view, cx, "/airsplice/lighting/go/99", &[], |c| c.notice.as_ref().is_some_and(|n| n.1 && n.0.contains("cue 99")));
+    send(&view, cx, "/airsplice/lighting/go/99", &[], |c| c.desk.notice.as_ref().is_some_and(|n| n.1 && n.0.contains("cue 99")));
     assert_eq!(view.read_with(cx, |c, _| active(c)), Some(CueNumber::whole(3)), "a cue that is not there changes nothing");
-    send(&view, cx, "/airsplice/lighting/master", &[OscArg::Float(0.5)], |c| c.engine.grand_master == 0.5);
-    send(&view, cx, "/airsplice/lighting/blackout", &[OscArg::Int(1)], |c| c.engine.blackout);
-    send(&view, cx, "/airsplice/lighting/blackout", &[], |c| !c.engine.blackout);
+    send(&view, cx, "/airsplice/lighting/master", &[OscArg::Float(0.5)], |c| c.desk.engine.grand_master == 0.5);
+    send(&view, cx, "/airsplice/lighting/blackout", &[OscArg::Int(1)], |c| c.desk.engine.blackout);
+    send(&view, cx, "/airsplice/lighting/blackout", &[], |c| !c.desk.engine.blackout);
     send(&view, cx, "/airsplice/lighting/release", &[], |c| active(c).is_none());
 
     // Off, the port is let go.

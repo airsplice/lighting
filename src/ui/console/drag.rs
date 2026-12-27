@@ -22,7 +22,7 @@ impl Console {
         let grab = PadGrab::press(bounds, at, pan, tilt, fine);
         self.program(Param::PAN, grab.pan);
         self.program(Param::TILT, grab.tilt);
-        self.push_frame();
+        self.desk.push_frame();
         self.pointer.pad = Some(grab);
     }
 
@@ -42,7 +42,7 @@ impl Console {
                 let (pan, tilt) = grab.moved(bounds, at);
                 self.program(Param::PAN, pan);
                 self.program(Param::TILT, tilt);
-                self.push_frame();
+                self.desk.push_frame();
                 cx.notify();
             }
             Drag::SatVal => {

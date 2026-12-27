@@ -112,7 +112,7 @@ impl Console {
 
     pub(super) fn render_programmer(&self, cx: &mut Context<Self>) -> AnyElement {
         let params = self.selected_params();
-        let manual = self.engine.programmer.len();
+        let manual = self.desk.engine.programmer.len();
         let has_color = self.selected.iter().any(|c| self.has_color(*c));
         let has_position = params.contains(&Param::PAN) || params.contains(&Param::TILT);
         let target = self.update_target();
@@ -235,7 +235,7 @@ impl Console {
                             .child(div().flex_1())
                             .child(button("prog-record", "Record", Some(Icon::Record), Tone::Primary, true).on_click(cx.listener(|this, _, window, cx| this.record(&Record, window, cx)))),
                     )
-                    .child(div().text_xs().text_color(Theme::text_placeholder()).child(match (self.cue_selected.filter(|n| self.show.cues.iter().any(|c| c.number == *n)), self.engine.active()) {
+                    .child(div().text_xs().text_color(Theme::text_placeholder()).child(match (self.cue_selected.filter(|n| self.desk.show.cues.iter().any(|c| c.number == *n)), self.desk.engine.active()) {
                         (Some(n), _) => format!("Record adds a cue after cue {n}, the cue open on the left. Update adds to cue {n}."),
                         (None, Some(n)) => format!("Record adds a cue after cue {n}, the active cue. Update adds to it."),
                         (None, None) => "Record adds a cue at the end of the list.".to_string(),

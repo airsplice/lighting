@@ -5,7 +5,7 @@ use super::*;
 impl Console {
     /// The cue being edited blind.
     pub(in crate::ui) fn blind_cue(&self) -> Option<CueNumber> {
-        self.cue_selected.filter(|n| self.blind && self.show.cues.iter().any(|c| c.number == *n))
+        self.cue_selected.filter(|n| self.blind && self.desk.show.cues.iter().any(|c| c.number == *n))
     }
 
     pub(in crate::ui) fn toggle_blind(&mut self, _: &Blind, _: &mut Window, cx: &mut Context<Self>) {
@@ -16,7 +16,7 @@ impl Console {
             self.blind = true;
             self.view = View::Live;
         } else {
-            self.set_notice("Click a cue first to edit it blind", false);
+            self.desk.set_notice("Click a cue first to edit it blind", false);
         }
         cx.notify();
     }
@@ -24,8 +24,8 @@ impl Console {
     /// The look the channels show: the cue being edited blind, or the stage.
     pub(in crate::ui) fn look(&self) -> Look {
         match self.blind_cue() {
-            Some(n) => self.engine.tracked_at(&self.show, n),
-            None => self.engine.look(&self.show, self.now()),
+            Some(n) => self.desk.engine.tracked_at(&self.desk.show, n),
+            None => self.desk.engine.look(&self.desk.show, self.now()),
         }
     }
 }
