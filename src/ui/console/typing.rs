@@ -225,8 +225,8 @@ impl Console {
             Field::AddCount => self.add.count = number(text, "count", 1, 512)?,
             Field::AddChannel => self.add.channel = number(text, "channel", 1, 99999)?,
             Field::AddUniverse => {
-                self.add.universe = number(text, "universe", 1, self.desk.read(cx).show.output.protocol.max_universe())?;
-                self.add.address = self.desk.read(cx).show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
+                let universe = number(text, "universe", 1, self.desk.read(cx).show.output.protocol.max_universe())?;
+                self.add.set_universe(universe, &self.desk.read(cx).show);
             }
             Field::AddAddress => self.add.address = number(text, "address", 1, 512)?,
             Field::AddHost => {

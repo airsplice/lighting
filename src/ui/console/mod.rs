@@ -283,8 +283,7 @@ impl Console {
     }
 
     fn reset_add_form(&mut self, cx: &App) {
-        self.add.channel = self.desk.read(cx).show.next_channel();
-        self.add.address = self.desk.read(cx).show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
+        self.add.reset(&self.desk.read(cx).show);
     }
 
     /// The show changed: keep it, and redraw.

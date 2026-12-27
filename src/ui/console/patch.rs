@@ -5,6 +5,8 @@ use airsplice_fixture::{Attribute, Control, Destination, FixtureType, Mode, Prot
 
 use super::*;
 use crate::show::library::{self, Found, Library};
+use super::hue::mode_for;
+use crate::output::hue::Light;
 
 /// The patch's "Add fixtures" form: the library search, the type chosen
 /// and its mode, how many, and where they go.
@@ -61,6 +63,57 @@ impl AddForm {
     /// Adds lights from a Philips Hue bridge.
     pub fn is_hue(&self) -> bool {
         self.mode().is_some_and(|m| m.protocol == Speaks::Hue)
+    }
+
+    /// Choose `t` to add, with its first mode.
+    pub fn choose(&mut self, t: FixtureType, show: &Show, midi_ports: &[String]) {
+        self.t = Some(t);
+        self.set_mode(0, show, midi_ports);
+    }
+
+    /// Add the type's `mode`: a MIDI one goes to the first MIDI output if
+    /// none was chosen, and the address moves to the first free one that
+    /// fits.
+    pub fn set_mode(&mut self, mode: usize, show: &Show, midi_ports: &[String]) {
+        self.mode = mode;
+        if self.mode().is_some_and(|m| m.protocol == Speaks::Midi) && self.midi_port.is_empty() {
+            self.midi_port = midi_ports.first().cloned().unwrap_or_default();
+        }
+        self.address = show.next_address(self.universe, self.footprint()).unwrap_or(self.address);
+    }
+
+    /// Add to `universe`, at its first free address.
+    pub fn set_universe(&mut self, universe: u16, show: &Show) {
+        self.universe = universe;
+        self.address = show.next_address(universe, self.footprint()).unwrap_or(1);
+    }
+
+    /// Ready for the next fixtures: the next free channel and address.
+    pub fn reset(&mut self, show: &Show) {
+        self.channel = show.next_channel();
+        self.address = show.next_address(self.universe, self.footprint()).unwrap_or(1);
+    }
+
+    /// `show` with the Hue lights chosen patched from the channel typed on,
+    /// each named as its light, and what to say; all of them or none. The
+    /// lights chosen are cleared once they are.
+    pub fn patch_hue_lights(&mut self, show: &Show, lights: &[(String, Light)]) -> Result<(Show, String), String> {
+        let t = self.t.clone().ok_or("Choose a fixture type first")?;
+        let chosen: Vec<&(String, Light)> = lights.iter().filter(|(b, l)| self.lights.contains(&(b.clone(), l.id.clone()))).collect();
+        if chosen.is_empty() {
+            return Err("Choose the lights to add first".into());
+        }
+        let first = self.channel;
+        let last = first + chosen.len() as u32 - 1;
+        let mut show = show.clone();
+        for (channel, (bridge, light)) in (first..).zip(&chosen) {
+            show.add_fixtures(&t, mode_for(light.kind), 1, channel, Destination::Hue { bridge: bridge.clone(), light: light.id.clone() }).map_err(|e| e.to_string())?;
+            if let Some(f) = show.patch.iter_mut().find(|f| f.channel == channel) {
+                f.name = light.name.clone();
+            }
+        }
+        self.lights.clear();
+        Ok((show, if first == last { format!("Patched channel {first}: {}", chosen[0].1.name) } else { format!("Patched channels {first} thru {last}: Hue lights") }))
     }
 
     /// Where the first fixture goes.
@@ -123,16 +176,12 @@ impl Console {
     pub(in crate::ui) fn choose_type(&mut self, key: &str, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         let Some(t) = self.library.get(key).or_else(|| self.desk.read(cx).show.types.iter().find(|t| t.key == key).cloned()) else { return };
-        self.add.t = Some(t);
-        self.set_add_mode(0, cx);
+        self.add.choose(t, &self.desk.read(cx).show, &self.midi_ports);
+        cx.notify();
     }
 
     pub(in crate::ui) fn set_add_mode(&mut self, mode: usize, cx: &mut Context<Self>) {
-        self.add.mode = mode;
-        if self.add.mode().is_some_and(|m| m.protocol == Speaks::Midi) && self.add.midi_port.is_empty() {
-            self.add.midi_port = self.midi_ports.first().cloned().unwrap_or_default();
-        }
-        self.add.address = self.desk.read(cx).show.next_address(self.add.universe, self.add.footprint()).unwrap_or(self.add.address);
+        self.add.set_mode(mode, &self.desk.read(cx).show, &self.midi_ports);
         cx.notify();
     }
 
@@ -414,6 +463,44 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_add_form_follows_the_mode_and_universe_to_the_next_free_address() {
+        let mut show = Show::default();
+        let dimmer = Library::new(None).get("airsplice/dimmer").expect("the dimmer");
+        show.add_fixtures(&dimmer, &dimmer.modes[0].name, 4, 1, Destination::Dmx { universe: 1, address: 1 }).unwrap();
+        let mut form = AddForm::default();
+        form.choose(dimmer.clone(), &show, &["Synth".into()]);
+        assert_eq!((form.mode, form.address, form.midi_port.as_str()), (0, 5, ""), "after the four patched; not MIDI");
+        form.set_universe(2, &show);
+        assert_eq!(form.address, 1);
+        form.reset(&show);
+        assert_eq!((form.channel, form.address), (5, 1));
+        let midi = FixtureType { key: "own/m".into(), manufacturer: String::new(), model: "M".into(), modes: vec![Mode { name: "M".into(), protocol: Speaks::Midi, controls: vec![super::super::type_editor::new_control(Speaks::Midi, &[])], other: Default::default() }], other: Default::default() };
+        form.choose(midi, &show, &["Synth".into(), "Other".into()]);
+        assert_eq!(form.midi_port, "Synth", "the first MIDI output when none was chosen");
+        assert_eq!(form.destination(), Destination::Midi { port: "Synth".into(), channel: 1 });
+    }
+
+    #[test]
+    fn hue_lights_are_patched_all_or_none_and_named_as_their_lights() {
+        use crate::output::hue::Kind;
+        let hue = Library::new(None).get(library::HUE).expect("the Hue type");
+        let light = |id: &str, name: &str, kind| ("b1".to_string(), Light { id: id.into(), name: name.into(), kind, mirek: (153, 500) });
+        let lights = [light("c", "Floor", Kind::Color), light("w", "Porch", Kind::White)];
+        let mut form = AddForm::default();
+        let show = Show::default();
+        assert_eq!(form.patch_hue_lights(&show, &lights).err().as_deref(), Some("Choose a fixture type first"));
+        form.choose(hue, &show, &[]);
+        assert_eq!(form.patch_hue_lights(&show, &lights).err().as_deref(), Some("Choose the lights to add first"));
+        form.lights = [("b1".to_string(), "c".to_string()), ("b1".to_string(), "w".to_string())].into();
+        form.channel = 7;
+        let (patched, said) = form.patch_hue_lights(&show, &lights).unwrap();
+        assert_eq!(said, "Patched channels 7 thru 8: Hue lights");
+        assert_eq!(patched.patch.iter().map(|f| (f.channel, f.name.as_str(), f.mode.as_str())).collect::<Vec<_>>(), [(7, "Floor", "Color"), (8, "Porch", "White")]);
+        assert!(form.lights.is_empty(), "the lights chosen are cleared");
+        assert!(show.patch.is_empty(), "the show given is left as it was");
+    }
 
     #[test]
     fn fixture_types_made_here_are_kept_beside_the_working_show() {

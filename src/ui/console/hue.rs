@@ -228,24 +228,9 @@ impl Console {
     /// Patch the lights chosen, in the order they are listed, each with its
     /// own name and the mode for what it can do.
     pub(super) fn add_hue_lights(&mut self, cx: &mut App) -> Result<String, String> {
-        let t = self.add.t.clone().ok_or("Choose a fixture type first")?;
-        let chosen: Vec<(String, Light)> = self.bridges.lights.iter().filter(|(b, l)| self.add.lights.contains(&(b.clone(), l.id.clone()))).cloned().collect();
-        if chosen.is_empty() {
-            return Err("Choose the lights to add first".into());
-        }
-        let first = self.add.channel;
-        let last = first + chosen.len() as u32 - 1;
-        // All of them, or none.
-        let mut show = self.desk.read(cx).show.clone();
-        for (channel, (bridge, light)) in (first..).zip(&chosen) {
-            show.add_fixtures(&t, mode_for(light.kind), 1, channel, Destination::Hue { bridge: bridge.clone(), light: light.id.clone() }).map_err(|e| e.to_string())?;
-            if let Some(f) = show.patch.iter_mut().find(|f| f.channel == channel) {
-                f.name = light.name.clone();
-            }
-        }
+        let (show, done) = self.add.patch_hue_lights(&self.desk.read(cx).show, &self.bridges.lights)?;
         self.desk.as_mut(cx).show = show.into();
-        self.add.lights.clear();
-        Ok(if first == last { format!("Patched channel {first}: {}", chosen[0].1.name) } else { format!("Patched channels {first} thru {last}: Hue lights") })
+        Ok(done)
     }
 
     /// Move a fixture on to the next light like it that is not patched.
