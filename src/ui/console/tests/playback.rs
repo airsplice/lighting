@@ -76,19 +76,18 @@ fn what_playback_did_while_the_window_was_stuck_is_taken_in_before_anything_else
 }
 
 #[gpui::test]
-fn master_and_blackout_scale_intensity_only(cx: &mut gpui::TestAppContext) {
+fn the_blackout_button_blacks_out(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, None);
     with_demo(&view, cx);
     view.update(cx, |c, cx| {
-        c.desk.as_mut(cx).selected = [1, 21].into();
+        c.desk.as_mut(cx).selected = [1].into();
         c.set_param(Param::INTENSITY, 1.0, cx);
-        c.set_param(Param::PAN, 1.0, cx);
-        c.set_master(0.5, cx);
     });
-    // Spot 1 is at 141: pan, pan fine, tilt, tilt fine, intensity.
-    assert_eq!((dmx(&view, cx, 101), dmx(&view, cx, 141), dmx(&view, cx, 145)), (128, 255, 128));
+    assert_eq!(dmx(&view, cx, 101), 255);
+    // What the master and blackout do on the wire: the desk's tests.
     click(cx, "blackout", Modifiers::none());
-    assert_eq!((dmx(&view, cx, 101), dmx(&view, cx, 141), dmx(&view, cx, 145)), (0, 255, 0));
+    assert!(view.read_with(cx, |c, cx| c.desk.read(cx).engine.blackout));
+    assert_eq!(dmx(&view, cx, 101), 0);
 }
 
 #[gpui::test]

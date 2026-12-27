@@ -127,4 +127,19 @@ mod tests {
         assert_eq!((again.settings.osc, again.settings.osc_port), (false, 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_port_in_use_is_said_and_listening_starts_once_it_is_free() {
+        let taken = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let mut remote = Remote::open(None);
+        remote.set_port(port);
+        remote.set_osc(true);
+        let problem = remote.problem.clone().unwrap();
+        assert!(problem.contains("in use"), "{problem}");
+        assert_eq!(remote.port(), None);
+        drop(taken);
+        remote.set_port(port);
+        assert_eq!((remote.problem.clone(), remote.port()), (None, Some(port)));
+    }
 }

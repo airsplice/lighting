@@ -25,11 +25,14 @@ fn osc_runs_playback_once_it_is_switched_on(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, None);
     with_demo(&view, cx);
     assert_eq!(view.read_with(cx, |c, _| (c.remote.settings.osc, c.remote.port())), (false, None), "nothing listens until asked to");
+    let dirty = view.read_with(cx, |c, _| c.doc.dirty);
     view.update(cx, |c, cx| {
         // Any free port.
-        c.remote.settings.osc_port = 0;
+        c.set_remote_port(0, cx);
         c.set_remote_osc(true, cx);
     });
+    // The show is not what changed (a port in use: `Remote`'s tests).
+    assert_eq!(view.read_with(cx, |c, _| c.doc.dirty), dirty);
     let active = |c: &Console, cx: &gpui::App| c.desk.read(cx).engine.active();
     send(&view, cx, "/airsplice/lighting/go", &[], |c, cx| active(c, cx) == Some(CueNumber::whole(1)));
     // A button: its press is GO, its release nothing.
@@ -47,23 +50,4 @@ fn osc_runs_playback_once_it_is_switched_on(cx: &mut gpui::TestAppContext) {
     // Off, the port is let go.
     view.update(cx, |c, cx| c.set_remote_osc(false, cx));
     assert_eq!(view.read_with(cx, |c, _| c.remote.port()), None);
-}
-
-#[gpui::test]
-fn a_port_in_use_is_said_and_another_can_be_typed(cx: &mut gpui::TestAppContext) {
-    let taken = UdpSocket::bind("0.0.0.0:0").unwrap();
-    let port = taken.local_addr().unwrap().port();
-    let (view, cx) = console(cx, None);
-    let dirty = view.read_with(cx, |c, _| c.doc.dirty);
-    view.update(cx, |c, cx| {
-        c.remote.settings.osc_port = port;
-        c.set_remote_osc(true, cx);
-    });
-    let problem = view.read_with(cx, |c, _| c.remote.problem.clone()).unwrap();
-    assert!(problem.contains("in use"), "{problem}");
-    drop(taken);
-    view.update(cx, |c, cx| c.set_remote_port(port, cx));
-    assert_eq!(view.read_with(cx, |c, _| (c.remote.problem.clone(), c.remote.port())), (None, Some(port)));
-    // The show is not what changed.
-    assert_eq!(view.read_with(cx, |c, _| c.doc.dirty), dirty);
 }

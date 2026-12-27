@@ -232,8 +232,8 @@ saturation and brightness; hex; RGB to RGBW) is this app's own.
 
 | Where | What |
 |---|---|
-| beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models |
-| `src/desk/` | GO, fades, follows, cues' OSC and MSC, Record, blind, the programmer's colors and retyping a patched fixture, driven on a desk with a manual output at chosen times and checked on the show and on the Art-Net, sACN, OSC and MIDI Show Control bytes it would send |
+| beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models (the console's among them: the type editor, the add form, Hue pairing, the remote listener) |
+| `src/desk/` | GO, fades, follows, cues' OSC and MSC, the master and blackout, Record, blind, the programmer's colors and retyping a patched fixture, driven on a desk with a manual output at chosen times and checked on the show and on the Art-Net, sACN, OSC and MIDI Show Control bytes it would send |
 | `src/remote.rs` | OSC addresses and their commands, malformed packets, and the listener on a port of its own |
 | airsplice-common's `crates/remote/`, `crates/midi/` | OSC and MSC written and read; MIDI outputs |
 | `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area, on a manual output: DMX levels are read from the Art-Net packets it would send |

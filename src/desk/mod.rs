@@ -471,6 +471,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn master_and_blackout_scale_intensity_only() {
+        let mut desk = desk(Show::demo());
+        desk.selected = [1, 21].into();
+        desk.program(crate::show::Param::INTENSITY, 1.0);
+        desk.program(crate::show::Param::PAN, 1.0);
+        desk.set_master(0.5);
+        // Dimmer 1 is at 101; spot 1 at 141: pan, pan fine, tilt, tilt fine, intensity.
+        let levels = |desk: &mut Desk| {
+            desk.push_frame();
+            let u = artnet(&at(desk, 0.0), 1).unwrap();
+            (u[100], u[140], u[144])
+        };
+        assert_eq!(levels(&mut desk), (128, 255, 128));
+        desk.set_blackout(true);
+        assert_eq!(levels(&mut desk), (0, 255, 0));
+    }
+
+    #[test]
     fn the_picker_colors_every_pixel_of_a_bar() {
         let mut show = Show::default();
         show.add_fixtures(&bar(3), "9 channels", 1, 2, airsplice_fixture::Destination::Dmx { universe: 1, address: 20 }).unwrap();
