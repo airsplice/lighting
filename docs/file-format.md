@@ -77,8 +77,8 @@ non-numeric `fade` becomes 0, a `follow` like that is dropped, and a
 level that is not a number is dropped; each is logged. A fixture that
 runs past address 512 is kept: the channels past 512 are not sent. The
 same checks apply to the working show kept between launches; one that
-fails is set aside as `working.rejected.json` and the console starts
-empty, saying so.
+fails is set aside as `working.rejected.json` (`working.rejected-2.json`
+when that name is taken) and the console starts empty, saying so.
 
 ### `output`
 

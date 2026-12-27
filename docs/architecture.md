@@ -44,7 +44,7 @@ Rules that hold the layers apart:
 | UI (GPUI's main thread) | the window, and a 25 ms ticker that takes in what playback did by itself (so the window redraws), hands it the engine and the show as they are, and keeps the stage for the next launch. Nothing on the wire waits for it |
 | `dmx-out` | 40 times a second: steps playback (`Playback::step`: finishes fades, starts the follow that is due, carries out at most 32 of the remote's commands, renders the levels at that moment), then sends the levels over Art-Net or sACN, as desks do, so receivers never time out; refreshes the network interface list every 2 s |
 | `dmx-beside` | sends what the DMX thread must not wait for, in order: the OSC and MSC of cues that went by themselves, then OSC and MIDI fixtures' values that changed (the newest only) and Hue lights' states |
-| `working-show` | writes the working show kept between launches: takes the newest copy the UI hands it (one clone, no waiting), so an edit or a blind drag never waits for the write; the quit hook and dropping the document wait for the last one. Opening a show file and converting GDTF files run on GPUI's background executor |
+| `working-show` | writes the working show kept between launches: takes the newest copy the UI hands it (one clone, no waiting), so an edit or a blind drag never waits for the write; the quit hook and dropping the document wait for the last one. `stage` and `remote-settings` do the same for `stage.json` and `remote.json` (`kept::Keeper`). Opening a show file and converting GDTF files run on GPUI's background executor |
 | `dmx <port>` | with a USB interface (dropping it waits a second for the thread, then leaves it if a write on the port is stuck, so quitting is not held up):  sends its universe about 40 times a second (a Pro message, or an Open DMX break, mark and frame), reopening the port every 2 s while it fails |
 | `hue` | one for each paired Philips Hue bridge: lists its lights and entertainment areas, sends one light at a time its latest state, at most ten a second, and starts, watches and stops the stream |
 | `hue stream` | while a bridge is streamed to: sends its entertainment area's lights their states 50 times a second |
@@ -131,6 +131,22 @@ between them:
 | `stage` | what was on stage, kept in `stage.json` beside the working show a second at most after it changes and on quitting, and whether it is brought back at launch |
 | `hue` | the Philips Hue bridges paired (kept in `hue.json`, beside the working show, with how each is connected to), their lights and entertainment areas, and pairing |
 | `selection` | how a click changes which channels are selected; the color mode |
+
+**Kept files, `kept`.** What the console keeps for itself beside the
+working show is read and written through `airsplice_file::store::Store`
+at version 1: `working.json`, `stage.json`, `remote.json` and `sacn.json`.
+A file with no `version` key is version 1. A file that cannot be read,
+names a newer version, or (the working show) fails `Show::checked` is set
+aside as `<name>.rejected.json` and its notice goes to the status bar
+(`Console::report`). A write is made to a temporary file, synced and
+renamed, on a `kept::Keeper` thread that writes the newest document only;
+`sacn.json` is written once, at the first launch, before the window
+opens. `hue.json` is read through the store (and, as the bare list it was
+before, by `hue::read`), but written by `Bridges::keep`, because the store
+cannot make a file readable by this user alone. The fixture types in
+`fixtures/` are not kept this way: each is a fixture type as
+airsplice-fixture reads it, which keeps keys it does not know, so a
+`version` key there would be the type's own.
 
 The models need no window: their tests are plain unit tests. What acts
 across the show, the engine and the models is `impl Console`, one module

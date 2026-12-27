@@ -280,6 +280,15 @@ writes an `.airsplice` file with the show under `lighting`. A dot after
 the show's name means changes not yet saved. New and Open ask before
 replacing a show with unsaved changes.
 
+The console's own files in that folder (the working show `working.json`,
+the stage `stage.json`, the remote control settings `remote.json`, the
+sACN id `sacn.json` and the paired Hue bridges `hue.json`) each name their
+version. One that cannot be read, or that a newer version of the console
+wrote, is never used as if it were empty and never written over: it is
+set aside beside itself (`working.rejected.json`, then
+`working.rejected-2.json`), the console starts without it, and the status
+bar says which file and why.
+
 Saving is done in the background, so the window and the lights never wait
 for it. Two tools saving the same file take turns; if another one still
 holds the file after 5 seconds, the save fails with a message in the
