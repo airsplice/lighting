@@ -4,17 +4,18 @@ use super::*;
 use crate::show::{Cue, CueNumber};
 
 impl Console {
-    pub(super) fn render_cues(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_cues(&self, cx: &Context<Self>) -> AnyElement {
+        let desk = self.desk.read(cx);
         // Only the rows in sight are made: a festival's list is thousands of cues,
         // and each would be made again every frame a fade runs.
-        let list = gpui::uniform_list("cue-list", self.desk.show.cues.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-            let now = this.now();
-            let active = this.desk.engine.active();
-            let pending = this.desk.engine.pending(&this.desk.show).map(|c| c.number);
-            let progress = this.desk.engine.progress(now);
-            let end = range.end.min(this.desk.show.cues.len());
+        let list = gpui::uniform_list("cue-list", desk.show.cues.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            let now = this.now(cx);
+            let active = this.desk.read(cx).engine.active();
+            let pending = this.desk.read(cx).engine.pending(&this.desk.read(cx).show).map(|c| c.number);
+            let progress = this.desk.read(cx).engine.progress(now);
+            let end = range.end.min(this.desk.read(cx).show.cues.len());
             let start = range.start.min(end);
-            this.desk.show.cues[start..end].iter().enumerate().map(|(i, cue)| this.cue_row(start + i, cue, active, pending, progress, cx)).collect::<Vec<_>>()
+            this.desk.read(cx).show.cues[start..end].iter().enumerate().map(|(i, cue)| this.cue_row(start + i, cue, active, pending, progress, cx)).collect::<Vec<_>>()
         }))
         .flex_1()
         .min_h_0();
@@ -36,9 +37,9 @@ impl Console {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(heading(format!("CUES  {}", self.desk.show.cues.len())))
+                    .child(heading(format!("CUES  {}", desk.show.cues.len())))
                     .child(div().flex_1())
-                    .when(self.desk.show.cues.len() > 1, |el| {
+                    .when(desk.show.cues.len() > 1, |el| {
                         el.child(
                             div()
                                 .id("renumber")
@@ -60,7 +61,7 @@ impl Console {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .when(self.desk.show.cues.is_empty(), |el| {
+                    .when(desk.show.cues.is_empty(), |el| {
                         el.child(div().px(px(10.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Set some levels, then press Record to make cue 1."))
                     })
                     .child(list),
@@ -70,11 +71,11 @@ impl Console {
     }
 
     /// One row of the cue list.
-    fn cue_row(&self, ix: usize, cue: &Cue, active: Option<CueNumber>, pending: Option<CueNumber>, progress: Option<f32>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn cue_row(&self, ix: usize, cue: &Cue, active: Option<CueNumber>, pending: Option<CueNumber>, progress: Option<f32>, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let number = cue.number;
         let is_active = active == Some(number);
         let is_pending = pending == Some(number);
-        let selected = self.desk.cue_selected == Some(number);
+        let selected = self.desk.read(cx).cue_selected == Some(number);
         let triggers = !cue.osc.trim().is_empty() || !cue.msc.trim().is_empty();
         div()
             .id(("cue", ix))
@@ -112,10 +113,11 @@ impl Console {
             .child(mono(secs(cue.fade)).flex_none().w(px(40.)).flex().justify_end().text_xs().text_color(Theme::text_muted()))
     }
 
-    pub(super) fn render_cue_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let number = self.desk.cue_selected?;
-        self.desk.show.cues.iter().find(|c| c.number == number)?;
-        let row = |label: &str, field: Field, placeholder: &str, cx: &mut Context<Self>| {
+    pub(super) fn render_cue_editor(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let desk = self.desk.read(cx);
+        let number = desk.cue_selected?;
+        desk.show.cues.iter().find(|c| c.number == number)?;
+        let row = |label: &str, field: Field, placeholder: &str, cx: &Context<Self>| {
             div()
                 .flex()
                 .items_center()
@@ -143,7 +145,7 @@ impl Console {
                                 .flex()
                                 .gap(px(4.))
                                 .child(
-                                    button("cue-blind", if self.desk.blind { "Done" } else { "Edit blind" }, Some(Icon::Sliders), if self.desk.blind { Tone::Primary } else { Tone::Plain }, true)
+                                    button("cue-blind", if desk.blind { "Done" } else { "Edit blind" }, Some(Icon::Sliders), if desk.blind { Tone::Primary } else { Tone::Plain }, true)
                                         .debug_selector(|| "blind".into())
                                         .on_click(cx.listener(|this, _, window, cx| this.toggle_blind(&Blind, window, cx))),
                                 )
@@ -151,9 +153,8 @@ impl Console {
                                 .child(icon_button("cue-delete", Icon::Trash, false, cx.listener(move |this, _, _, cx| this.delete_cue(number, cx))))
                                 .child(icon_button("cue-close", Icon::Close, false, cx.listener(|this, _, _, cx| {
                                     this.commit_editing(cx);
-                                    this.desk.cue_selected = None;
-                                    this.desk.blind = false;
-                                    cx.notify();
+                                    this.desk.as_mut(cx).cue_selected = None;
+                                    this.desk.as_mut(cx).blind = false;
                                 }))),
                         ),
                 )

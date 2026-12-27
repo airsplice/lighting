@@ -152,8 +152,8 @@ the network are kept for the test to read (`Wire::take_sent`): real
 Art-Net, sACN and OSC bytes, with no socket.
 
 **State and actions, `ui/console/`.** `Console` is the root entity. It holds
-a `Desk` (a plain field, not an entity of its own: see below), turns what
-the user does into calls on it, and draws it; it owns the window's own
+the desk as an `Entity<Desk>` and observes it, turns what the user does
+into calls on it, and draws it; it owns the window's own
 state (the view shown, the field being typed in, the add form, the type
 editor, menus, the drag) and these models, and coordinates between them:
 
@@ -195,10 +195,15 @@ editor's own edits (modes, controls, ranges), the add form, Hue pairing,
 remote settings, and opening and saving files, which need the window's
 prompts or executor.
 
-`Desk` is not yet a GPUI `Entity` the console observes: the console owns
-it as a field and redraws itself after calling it. Making it one means
-every read in the views going through `desk.read(cx)` and every change
-through `desk.update` or `as_mut`, which is the next step of the split.
+`Desk` itself knows nothing of GPUI; the console wraps it in an
+`Entity<Desk>` and observes it. A change goes through `desk.as_mut(cx)`,
+which tells observers when it is dropped, so the window redraws because
+the desk changed and not because each caller remembered to redraw. The
+tick goes through `desk.update` and says the desk changed only when
+playback moved or is moving, so an idle desk does not redraw the window
+every 40th of a second. Reads go through `desk.read(cx)`; a view borrows
+the desk once at its top. The view helpers take a shared `&Context`, so
+that borrow can be held while they make listeners.
 
 A manual output (`Output::manual`, tests) opens no USB interface, MIDI
 output or Hue bridge: `Wire` asks whether it opens devices before it

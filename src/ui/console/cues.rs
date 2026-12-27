@@ -5,16 +5,15 @@ use super::*;
 impl Console {
     pub(in crate::ui) fn select_cue(&mut self, number: CueNumber, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        self.desk.cue_selected = Some(number);
-        cx.notify();
+        self.desk.as_mut(cx).cue_selected = Some(number);
     }
 
     /// Number every cue 1, 2, 3 and on, after asking.
     pub(in crate::ui) fn renumber_cues(&mut self, _: &RenumberCues, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        let count = self.desk.show.cues.len();
-        if self.desk.show.cues.iter().enumerate().all(|(i, c)| c.number == CueNumber::whole(i as u32 + 1)) {
-            self.desk.set_notice(if count == 0 { "No cues to renumber".to_string() } else { format!("Cues are already 1 to {count}") }, false);
+        let count = self.desk.read(cx).show.cues.len();
+        if self.desk.read(cx).show.cues.iter().enumerate().all(|(i, c)| c.number == CueNumber::whole(i as u32 + 1)) {
+            self.desk.as_mut(cx).set_notice(if count == 0 { "No cues to renumber".to_string() } else { format!("Cues are already 1 to {count}") }, false);
             cx.notify();
             return;
         }
@@ -28,7 +27,7 @@ impl Console {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
                 let _ = this.update(cx, |this, cx| {
-                    this.desk.renumber_all();
+                    this.desk.as_mut(cx).renumber_all();
                     this.changed(cx);
                 });
             }
@@ -37,7 +36,7 @@ impl Console {
     }
 
     pub(in crate::ui) fn delete_cue(&mut self, number: CueNumber, cx: &mut Context<Self>) {
-        self.desk.delete_cue(number);
+        self.desk.as_mut(cx).delete_cue(number);
         self.changed(cx);
     }
 }

@@ -4,7 +4,7 @@ use super::*;
 
 impl Console {
     /// A value that can be clicked and typed over, right-aligned.
-    pub(super) fn value_el(&self, field: Field, shown: String, color: Hsla, width: f32, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    pub(super) fn value_el(&self, field: Field, shown: String, color: Hsla, width: f32, cx: &Context<Self>) -> Stateful<gpui::Div> {
         let editing = self.editing.as_ref().filter(|e| e.field == field);
         let invalid = self.invalid == Some(field);
         div()
@@ -45,19 +45,21 @@ impl Console {
     }
 
     /// Where the selected channels' `param` comes from, for its color.
-    pub(super) fn param_color(&self, p: Param) -> Hsla {
-        if self.desk.blind_cue().is_some() {
-            let source = self.desk.selected.iter().find_map(|c| self.desk.targets(*c, p).first().map(|t| self.desk.source((*c, *t))));
+    pub(super) fn param_color(&self, p: Param, cx: &gpui::App) -> Hsla {
+        let desk = self.desk.read(cx);
+        if desk.blind_cue().is_some() {
+            let source = desk.selected.iter().find_map(|c| desk.targets(*c, p).first().map(|t| desk.source((*c, *t))));
             return source.filter(|s| *s != Source::Home).map_or(Theme::text(), source_color);
         }
-        if self.desk.is_manual(p) { Theme::error() } else { Theme::text() }
+        if desk.is_manual(p) { Theme::error() } else { Theme::text() }
     }
 
     /// A parameter's label and typed value, over its slider.
-    pub(super) fn param_slider(&self, p: Param, cx: &mut Context<Self>) -> gpui::Div {
-        let info = self.desk.info(p);
-        let value = self.desk.shown_value(p).unwrap_or(info.home);
-        let manual = self.desk.is_manual(p);
+    pub(super) fn param_slider(&self, p: Param, cx: &Context<Self>) -> gpui::Div {
+        let desk = self.desk.read(cx);
+        let info = desk.info(p);
+        let value = desk.shown_value(p).unwrap_or(info.home);
+        let manual = desk.is_manual(p);
         let drag = Drag::Param(p);
         div()
             .flex()
@@ -70,7 +72,7 @@ impl Console {
                     .justify_between()
                     .text_xs()
                     .child(div().text_color(Theme::text_muted()).child(p.name()))
-                    .child(self.value_el(Field::Param(p), info.format(value), self.param_color(p), 64., cx)),
+                    .child(self.value_el(Field::Param(p), info.format(value), self.param_color(p, cx), 64., cx)),
             )
             .child(
                 slider(gpui::SharedString::from(format!("slider-{}", p.name())), value, self.slider_bounds(drag), if manual { Theme::error() } else { Theme::accent() })
@@ -82,9 +84,10 @@ impl Console {
     }
 
     /// A parameter with named ranges: a button for each, and its level.
-    pub(super) fn param_ranges(&self, p: Param, cx: &mut Context<Self>) -> gpui::Div {
-        let info = self.desk.info(p);
-        let value = self.desk.shown_value(p).unwrap_or(info.home);
+    pub(super) fn param_ranges(&self, p: Param, cx: &Context<Self>) -> gpui::Div {
+        let desk = self.desk.read(cx);
+        let info = desk.info(p);
+        let value = desk.shown_value(p).unwrap_or(info.home);
         let buttons = info.ranges.iter().enumerate().map(|(i, r)| {
             let on = r.contains(value);
             let v = r.value();
@@ -105,17 +108,18 @@ impl Console {
                     .justify_between()
                     .text_xs()
                     .child(div().text_color(Theme::text_muted()).child(p.name()))
-                    .child(self.value_el(Field::Param(p), info.format(value), self.param_color(p), 64., cx)),
+                    .child(self.value_el(Field::Param(p), info.format(value), self.param_color(p, cx), 64., cx)),
             )
             .child(div().flex().flex_wrap().gap(px(4.)).children(buttons))
     }
 
-    pub(super) fn render_programmer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let params = self.desk.selected_params();
-        let manual = self.desk.engine.programmer.len();
-        let has_color = self.desk.selected.iter().any(|c| self.desk.has_color(*c));
+    pub(super) fn render_programmer(&self, cx: &Context<Self>) -> AnyElement {
+        let desk = self.desk.read(cx);
+        let params = desk.selected_params();
+        let manual = desk.engine.programmer.len();
+        let has_color = desk.selected.iter().any(|c| desk.has_color(*c));
         let has_position = params.contains(&Param::PAN) || params.contains(&Param::TILT);
-        let target = self.desk.update_target();
+        let target = desk.update_target();
         let can_update = target.is_some() && manual > 0;
         let mut sections: Vec<AnyElement> = Vec::new();
         // Color and position come after intensity, as on a desk; a fixture
@@ -133,7 +137,7 @@ impl Console {
             if PICKER.contains(&p) || p == Param::PAN || p == Param::TILT {
                 continue;
             }
-            let el = if self.desk.info(p).ranges.is_empty() { self.param_slider(p, cx) } else { self.param_ranges(p, cx) };
+            let el = if desk.info(p).ranges.is_empty() { self.param_slider(p, cx) } else { self.param_ranges(p, cx) };
             let el = el.when(p == Param::INTENSITY, |el| {
                 el.child(
                     div()
@@ -163,7 +167,7 @@ impl Console {
             .bg(Theme::panel_bg())
             .border_l_1()
             .border_color(Theme::border_variant())
-            .child(div().h(px(32.)).flex_none().px(px(10.)).flex().items_center().child(match self.desk.blind_cue() {
+            .child(div().h(px(32.)).flex_none().px(px(10.)).flex().items_center().child(match desk.blind_cue() {
                 Some(n) => heading(format!("BLIND  CUE {n}")).text_color(Theme::warning()),
                 None => heading("PROGRAMMER"),
             }))
@@ -179,7 +183,7 @@ impl Console {
                     .flex_col()
                     .gap(px(14.))
                     .map(|el| {
-                        if self.desk.selected.is_empty() {
+                        if desk.selected.is_empty() {
                             el.child(div().text_sm().text_color(Theme::text_placeholder()).child("Click channels to select them. Shift-click adds to the selection."))
                         } else {
                             el.child(
@@ -187,14 +191,14 @@ impl Console {
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
-                                    .child(div().text_sm().child(format!("Channel {}", channel_list(self.desk.selected.iter().copied()))))
+                                    .child(div().text_sm().child(format!("Channel {}", channel_list(desk.selected.iter().copied()))))
                                     .child(div().text_xs().text_color(Theme::text_placeholder()).child("Click a value to type it. Type a number for intensity.")),
                             )
                             .children(sections)
                         }
                     }),
             )
-            .when_some(self.desk.blind_cue(), |el, n| {
+            .when_some(desk.blind_cue(), |el, n| {
                 el.child(
                     div()
                         .flex_none()
@@ -208,7 +212,7 @@ impl Console {
                         .child(div().flex().child(div().flex_1()).child(button("prog-blind-done", "Done", None, Tone::Primary, true).on_click(cx.listener(|this, _, window, cx| this.toggle_blind(&Blind, window, cx))))),
                 )
             })
-            .when(self.desk.blind_cue().is_none(), |el| el.child(
+            .when(desk.blind_cue().is_none(), |el| el.child(
                 div()
                     .flex_none()
                     .p(px(10.))
@@ -235,7 +239,7 @@ impl Console {
                             .child(div().flex_1())
                             .child(button("prog-record", "Record", Some(Icon::Record), Tone::Primary, true).on_click(cx.listener(|this, _, window, cx| this.record(&Record, window, cx)))),
                     )
-                    .child(div().text_xs().text_color(Theme::text_placeholder()).child(match (self.desk.cue_selected.filter(|n| self.desk.show.cues.iter().any(|c| c.number == *n)), self.desk.engine.active()) {
+                    .child(div().text_xs().text_color(Theme::text_placeholder()).child(match (desk.cue_selected.filter(|n| desk.show.cues.iter().any(|c| c.number == *n)), desk.engine.active()) {
                         (Some(n), _) => format!("Record adds a cue after cue {n}, the cue open on the left. Update adds to cue {n}."),
                         (None, Some(n)) => format!("Record adds a cue after cue {n}, the active cue. Update adds to it."),
                         (None, None) => "Record adds a cue at the end of the list.".to_string(),

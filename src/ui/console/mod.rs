@@ -4,8 +4,10 @@
 //! `ui::view`.
 //!
 //! `Console` is the root. The show, the playback engine and the output
-//! are its `Desk` (`crate::desk`), which needs no window: the console turns
-//! what the user does into calls on it and draws it. What goes out is not
+//! are its `Desk` (`crate::desk`), which needs no window. The console holds
+//! it as an `Entity<Desk>` and observes it, so a change to the desk
+//! (through `desk.as_mut(cx)`) redraws the window; the console turns what
+//! the user does into calls on it and draws it. What goes out is not
 //! worked out here either: the DMX thread plays from a copy of the engine
 //! and the show (see `crate::playback`), which `Desk::push_frame` keeps up
 //! to date, so the levels never wait for the window. The models below hold
@@ -45,7 +47,7 @@ mod typing;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Context, FocusHandle, KeyBinding, KeyDownEvent, PathPromptOptions, Pixels, Point, PromptLevel, Task, Window, actions};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, KeyBinding, KeyDownEvent, PathPromptOptions, Pixels, Point, PromptLevel, Task, Window, actions};
 
 pub use document::Document;
 pub use field::{EditorField, Editing, Field, Typed};
@@ -130,7 +132,7 @@ pub enum View {
 pub struct Console {
     /// The show, the engine and the output: what the window draws and
     /// what the user's actions move.
-    pub(super) desk: Desk,
+    pub(super) desk: Entity<Desk>,
     /// The file the show came from, unsaved changes, the working show.
     pub(super) doc: Document,
     pub(super) focus: FocusHandle,
@@ -191,7 +193,7 @@ impl Console {
         let (doc, show) = Document::open(store);
         // What changed in the last moment is kept on the way out.
         cx.on_app_quit(|this, cx| {
-            this.keep_stage(true);
+            this.keep_stage(true, cx);
             // A save under way gets what time the app allows to finish.
             // So does the working show's writer: an edit just before
             // quitting is on disk before the process ends.
@@ -215,8 +217,12 @@ impl Console {
                 }
             }
         });
+        // The desk tells whoever observes it when it changes; the window
+        // redraws then.
+        let desk = cx.new(|_| Desk::new(output));
+        cx.observe(&desk, |_, _, cx| cx.notify()).detach();
         let mut console = Console {
-            desk: Desk::new(output),
+            desk,
             doc,
             focus,
             view: View::Live,
@@ -246,36 +252,36 @@ impl Console {
         console.search_library("");
         console.add.t = console.library.get("airsplice/dimmer");
         console.refresh_ports(cx);
-        console.desk.output.set_hue_bridges(&console.bridges.paired);
-        console.load_show(show);
+        console.desk.read(cx).output.set_hue_bridges(&console.bridges.paired);
+        console.load_show(show, cx);
         let problems = [console.doc.problem.take(), console.remembered.problem.take(), console.remote.set_aside.take(), console.bridges.problem.take()];
-        problems.into_iter().for_each(|problem| console.desk.report(problem));
+        problems.into_iter().for_each(|problem| console.desk.as_mut(cx).report(problem));
         // Fixture types set aside, after the files above.
-        console.library.take_problems().into_iter().for_each(|problem| console.desk.report(Some(problem)));
+        console.library.take_problems().into_iter().for_each(|problem| console.desk.as_mut(cx).report(Some(problem)));
         if let Some(stage) = stage {
-            console.playing(|c| c.desk.engine = Engine::restore(&c.desk.show, stage));
+            console.desk.as_mut(cx).playing(|d| d.engine = Engine::restore(&d.show, stage));
         }
         console.doc.dirty = dirty;
-        console.desk.playback.listen(console.remote.commands());
+        console.desk.read(cx).playback.listen(console.remote.commands());
         console
     }
 
-    pub(super) fn now(&self) -> f64 {
-        self.desk.now()
+    pub(super) fn now(&self, cx: &App) -> f64 {
+        self.desk.read(cx).now()
     }
 
     /// Put a show in place, with nothing active and nothing set.
-    fn load_show(&mut self, show: Show) {
-        self.desk.load_show(show);
+    fn load_show(&mut self, show: Show, cx: &mut App) {
+        self.desk.as_mut(cx).load_show(show);
         self.editing = None;
         self.editor = None;
         self.menu = None;
-        self.reset_add_form();
+        self.reset_add_form(cx);
     }
 
-    fn reset_add_form(&mut self) {
-        self.add.channel = self.desk.show.next_channel();
-        self.add.address = self.desk.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
+    fn reset_add_form(&mut self, cx: &App) {
+        self.add.channel = self.desk.read(cx).show.next_channel();
+        self.add.address = self.desk.read(cx).show.next_address(self.add.universe, self.add.footprint()).unwrap_or(1);
     }
 
     /// The show changed: keep it, and redraw.
@@ -286,46 +292,42 @@ impl Console {
 
     /// Keep the working show between launches, and redraw.
     fn persist(&mut self, cx: &mut Context<Self>) {
-        self.doc.keep(&self.desk.show);
-        self.desk.push_frame();
-        cx.notify();
-    }
-
-    /// Do something that moves playback from here (see `Desk::playing`),
-    /// with the whole console at hand.
-    pub(super) fn playing<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.desk.hold();
-        let done = f(self);
-        self.desk.unhold();
-        done
+        self.doc.keep(&self.desk.read(cx).show);
+        self.desk.as_mut(cx).push_frame();
     }
 
     /// What the window does every `DMX_INTERVAL`. Nothing on the way out
     /// waits for it: fades, follows and the remote are the DMX thread's.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let busy = self.desk.tick() || self.pointer.drag.is_some();
-        self.keep_stage(false);
+        // The desk says it changed only when playback moved or is moving.
+        let busy = self.desk.update(cx, |d, cx| {
+            let busy = d.tick();
+            if d.take_news() || busy {
+                cx.notify();
+            }
+            busy
+        }) || self.pointer.drag.is_some();
+        self.keep_stage(false, cx);
         // The Open Fixture Library, read off this thread, is in the search.
         for problem in self.library.take_problems() {
-            self.desk.report(Some(problem));
-            cx.notify();
+            self.desk.as_mut(cx).report(Some(problem));
         }
         let arrived = self.library.arrived();
         if arrived {
             self.add.found = self.library.search(&self.add.query);
         }
-        let dmx_error = self.desk.output.dmx_error();
+        let dmx_error = self.desk.read(cx).output.dmx_error();
         let dmx_changed = dmx_error != self.dmx_error;
         self.dmx_error = dmx_error;
-        if arrived || dmx_changed || self.tick_hue() || self.desk.take_news() || busy || self.was_busy {
+        if arrived || dmx_changed || self.tick_hue(cx) || busy || self.was_busy {
             cx.notify();
         }
         self.was_busy = busy;
     }
 
     /// Say that a file kept from last time was set aside (`Desk::report`).
-    pub fn report(&mut self, problem: Option<String>) {
-        self.desk.report(problem);
+    pub fn report(&mut self, problem: Option<String>, cx: &mut App) {
+        self.desk.as_mut(cx).report(problem);
     }
 
     pub(super) fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {

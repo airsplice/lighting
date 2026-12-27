@@ -81,15 +81,15 @@ impl Console {
         self.commit_editing(cx);
         self.remote.settings.osc = on;
         self.remote.restart();
-        self.desk.playback.listen(self.remote.commands());
+        self.desk.read(cx).playback.listen(self.remote.commands());
         self.remote.save();
         cx.notify();
     }
 
-    pub(super) fn set_remote_port(&mut self, port: u16) {
+    pub(super) fn set_remote_port(&mut self, port: u16, cx: &mut App) {
         self.remote.settings.osc_port = port;
         self.remote.restart();
-        self.desk.playback.listen(self.remote.commands());
+        self.desk.read(cx).playback.listen(self.remote.commands());
         self.remote.save();
     }
 }

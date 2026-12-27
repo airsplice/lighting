@@ -7,18 +7,19 @@ const TILE_HEIGHT: f32 = 74.;
 const TILE_GAP: f32 = 8.;
 
 impl Console {
-    pub(super) fn render_live(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.desk.show.patch.is_empty() {
+    pub(super) fn render_live(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let desk = self.desk.read(cx);
+        if desk.show.patch.is_empty() {
             return self.render_welcome(window, cx);
         }
         // The grid is as many rows of tiles as the width allows, and only the
         // rows in sight are made: a rig is thousands of channels.
         let width = self.live.bounds.get().map_or(f32::from(window.viewport_size().width) - 24., |b| f32::from(b.size.width));
         let per_row = (((width + TILE_GAP) / (TILE_WIDTH + TILE_GAP)).floor() as usize).max(1);
-        let rows = self.desk.show.patch.len().div_ceil(per_row);
+        let rows = desk.show.patch.len().div_ceil(per_row);
         let grid = gpui::uniform_list("live-tiles", rows, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-            let look = this.desk.look();
-            let patch = &this.desk.show.patch;
+            let look = this.desk.read(cx).look();
+            let patch = &this.desk.read(cx).show.patch;
             let patch = &patch[(range.start * per_row).min(patch.len())..(range.end * per_row).min(patch.len())];
             let mut made = Vec::new();
             for row in patch.chunks(per_row) {
@@ -58,12 +59,11 @@ impl Console {
             .p(px(12.))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 if !(e.modifiers.shift || e.modifiers.platform) {
-                    this.desk.selected.clear();
-                    cx.notify();
+                    this.desk.as_mut(cx).selected.clear();
                 }
             }))
-            .children(self.desk.blind_cue().map(|n| {
-                let on_stage = self.desk.engine.active() == Some(n);
+            .children(desk.blind_cue().map(|n| {
+                let on_stage = desk.engine.active() == Some(n);
                 div()
                     .mb(px(12.))
                     .px(px(10.))
@@ -89,26 +89,27 @@ impl Console {
     }
 
     /// One channel's tile.
-    fn channel_tile(&self, f: &crate::show::Fixture, look: &crate::engine::Look, cx: &mut Context<Self>) -> impl IntoElement {
+    fn channel_tile(&self, f: &crate::show::Fixture, look: &crate::engine::Look, cx: &Context<Self>) -> impl IntoElement {
+        let desk = self.desk.read(cx);
             let channel = f.channel;
-            let selected = self.desk.selected.contains(&channel);
+            let selected = desk.selected.contains(&channel);
             // The first control doing each shared parameter's job.
-            let first = |p: Param| self.desk.targets(channel, p).first().copied();
-            let info = |p: Param| first(p).and_then(|t| self.desk.show.info(channel, t));
+            let first = |p: Param| desk.targets(channel, p).first().copied();
+            let info = |p: Param| first(p).and_then(|t| desk.show.info(channel, t));
             let get = |p: Param, home: f32| first(p).and_then(|t| look.get(&(channel, t)).copied()).unwrap_or(home);
             let intensity = get(Param::INTENSITY, 0.0);
-            let source = first(Param::INTENSITY).map_or(Source::Home, |t| self.desk.source((channel, t)));
+            let source = first(Param::INTENSITY).map_or(Source::Home, |t| desk.source((channel, t)));
             // Where the rest comes from, for the dot under the level.
-            let color_source = self.desk.show.params(f).into_iter().filter(|i| i.attribute != airsplice_fixture::Attribute::Intensity).map(|i| self.desk.source((channel, i.param))).find(|s| *s != Source::Home);
+            let color_source = desk.show.params(f).into_iter().filter(|i| i.attribute != airsplice_fixture::Attribute::Intensity).map(|i| desk.source((channel, i.param))).find(|s| *s != Source::Home);
             let level = (intensity * 100.0).round() as u32;
             let detail = match (info(Param::PAN), info(Param::TILT), info(Param::CLIP)) {
                 (Some(pan), Some(tilt), _) => Some(format!("P {} T {}", pan.format(get(Param::PAN, pan.home)), tilt.format(get(Param::TILT, tilt.home)))),
                 (_, _, Some(clip)) => Some(format!("Clip {}", clip.format(get(Param::CLIP, 0.0)))),
                 _ => None,
             };
-            let has_color = self.desk.has_color(channel);
+            let has_color = desk.has_color(channel);
             let swatch = has_color.then(|| {
-                match self.desk.shown_rgb_in(channel, look) {
+                match desk.shown_rgb_in(channel, look) {
                     Some([r, g, b]) => color_of([r, g, b, 0.0]),
                     None => color_of([1.0, 1.0, 1.0, 0.0]),
                 }
@@ -160,7 +161,7 @@ impl Console {
                 )
     }
 
-    pub(super) fn render_welcome(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_welcome(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let key = |action: &dyn gpui::Action| Console::key_for(window, action);
         let hint = |k: String, what: &str| {
             div()

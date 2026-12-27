@@ -12,7 +12,7 @@ fn the_working_show_is_kept_between_launches(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, Some(store.clone()));
     // Nothing to lose: the demo opens without asking.
     click(cx, "welcome-demo-button", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.desk.show.cues.len()), 3);
+    assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).show.cues.len()), 3);
     view.update(cx, |c, cx| {
         c.select_cue(CueNumber::whole(1), cx);
         c.start_editing(Field::CueLabel, cx);
@@ -27,11 +27,11 @@ fn the_working_show_is_kept_between_launches(cx: &mut gpui::TestAppContext) {
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |c, _| c.desk.show.cues.len()), 3);
+    assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).show.cues.len()), 3);
     cx.simulate_keystrokes("secondary-n");
     cx.simulate_prompt_answer("Replace");
     cx.run_until_parked();
-    assert!(view.read_with(cx, |c, _| c.desk.show.patch.is_empty()));
+    assert!(view.read_with(cx, |c, cx| c.desk.read(cx).show.patch.is_empty()));
     // The writers of the console's own files are done with the folder.
     view.read_with(cx, |c, _| {
         c.doc.flush();
@@ -79,7 +79,7 @@ fn the_title_bar_saves_and_shows_unsaved_changes(cx: &mut gpui::TestAppContext) 
     // Saved: opening another show does not ask.
     cx.simulate_keystrokes("secondary-n");
     assert!(!cx.has_pending_prompt());
-    assert!(view.read_with(cx, |c, _| c.desk.show.patch.is_empty()));
+    assert!(view.read_with(cx, |c, cx| c.desk.read(cx).show.patch.is_empty()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -127,14 +127,14 @@ fn a_save_waiting_on_another_tool_fails_in_time_and_the_window_stays_alive(cx: &
     view.update(cx, |c, cx| {
         c.select_cue(CueNumber::whole(2), cx);
     });
-    assert_eq!(view.read_with(cx, |c, _| c.desk.cue_selected), Some(CueNumber::whole(2)), "the window still answers");
+    assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).cue_selected), Some(CueNumber::whole(2)), "the window still answers");
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |c, _| (c.doc.dirty, c.desk.notice.clone())), (true, None), "still waiting after 3 s");
+    assert_eq!(view.read_with(cx, |c, cx| (c.doc.dirty, c.desk.read(cx).notice.clone())), (true, None), "still waiting after 3 s");
     // Past the limit: the normal error notice, and still unsaved.
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
-    let (dirty, file, notice) = view.read_with(cx, |c, _| (c.doc.dirty, c.doc.file.clone(), c.desk.notice.clone()));
+    let (dirty, file, notice) = view.read_with(cx, |c, cx| (c.doc.dirty, c.doc.file.clone(), c.desk.read(cx).notice.clone()));
     assert!(dirty && file.is_none());
     let (text, is_error) = notice.expect("a notice");
     assert!(is_error && text.starts_with("Not saved: Busy.airsplice: another Airsplice tool is saving this show"), "{text}");

@@ -3,8 +3,8 @@
 use super::*;
 
 impl Console {
-    pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tab = |id: &'static str, label: &'static str, glyph: Icon, view: View, cx: &mut Context<Self>| {
+    pub(super) fn render_title_bar(&self, cx: &Context<Self>) -> AnyElement {
+        let tab = |id: &'static str, label: &'static str, glyph: Icon, view: View, cx: &Context<Self>| {
             let on = self.view == view;
             div()
                 .id(id)

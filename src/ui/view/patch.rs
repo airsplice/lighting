@@ -9,11 +9,12 @@ use crate::show::library;
 
 impl Console {
     /// A field with a small label over it.
-    fn labeled(&self, label: &str, field: Field, width: f32, placeholder: &str, cx: &mut Context<Self>) -> gpui::Div {
+    fn labeled(&self, label: &str, field: Field, width: f32, placeholder: &str, cx: &Context<Self>) -> gpui::Div {
         div().w(px(width)).flex().flex_col().gap(px(2.)).child(div().text_xs().text_color(Theme::text_muted()).child(label.to_string())).child(self.field_el(field, placeholder, cx))
     }
 
-    pub(super) fn render_patch(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_patch(&self, cx: &Context<Self>) -> AnyElement {
+        let desk = self.desk.read(cx);
         // Each column's width, its heading's and its cells' alike.
         const CHANNEL: f32 = 72.;
         const TYPE: f32 = 180.;
@@ -22,7 +23,7 @@ impl Console {
         if self.editor.is_some() {
             return self.render_fixture_editor(cx);
         }
-        let conflicts = self.desk.show.conflicts();
+        let conflicts = desk.show.conflicts();
         let chosen = self.add.t.as_ref().map(|t| t.key.clone());
         // The whole library is hundreds of types: only the rows in sight
         // are made.
@@ -132,14 +133,15 @@ impl Console {
         };
         let rows = self
             .desk
+            .read(cx)
             .show
             .patch
             .iter()
             .map(|f| {
                 let channel = f.channel;
                 let conflict = conflicts.contains(&channel);
-                let t = self.desk.show.type_of(f);
-                let type_text = match (t, self.desk.show.mode_of(f)) {
+                let t = desk.show.type_of(f);
+                let type_text = match (t, desk.show.mode_of(f)) {
                     (Some(t), Some(m)) if t.modes.len() > 1 => format!("{}, {}", t.title(), m.name),
                     (Some(t), Some(_)) => t.title(),
                     (Some(t), None) => format!("{}, no mode {}", t.title(), f.mode),
@@ -182,7 +184,7 @@ impl Console {
                             .into_any_element(),
                     ],
                 };
-                let status = match self.desk.show.last_address(f) {
+                let status = match desk.show.last_address(f) {
                     _ if conflict => "Overlaps".to_string(),
                     Some(last) => format!("to {last}"),
                     None => String::new(),
@@ -295,7 +297,7 @@ impl Console {
                             .child(header("TYPE", Some(TYPE)))
                             .map(|el| {
                                 // DMX fixtures' universe and address; others' host and port, or output and channel.
-                                if self.desk.show.patch.iter().all(|f| f.dmx().is_some()) {
+                                if desk.show.patch.iter().all(|f| f.dmx().is_some()) {
                                     el.child(header("UNIVERSE", Some(PLACE))).child(header("ADDRESS", Some(PLACE)))
                                 } else {
                                     el.child(header("WHERE", Some(PLACE * 2. + 10.)))
@@ -304,7 +306,7 @@ impl Console {
                             .child(header("", Some(STATUS)))
                             .child(div().w(px(24.)).flex_none()),
                     )
-                    .when(self.desk.show.patch.is_empty(), |el| el.child(div().px(px(8.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Nothing patched yet.")))
+                    .when(desk.show.patch.is_empty(), |el| el.child(div().px(px(8.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Nothing patched yet.")))
                     .children(rows),
             )
             .into_any_element()
@@ -312,7 +314,7 @@ impl Console {
 
     /// The lights on the paired Philips Hue bridges, to choose from; those
     /// patched already show their channel.
-    fn render_hue_lights(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_hue_lights(&self, cx: &Context<Self>) -> gpui::Div {
         let note = |text: String| div().text_xs().text_color(Theme::text_placeholder()).child(text);
         if self.bridges.paired.is_empty() {
             return div().flex().items_center().gap(px(10.)).child(note("No Hue bridge is paired.".into())).child(
@@ -323,7 +325,7 @@ impl Console {
             let lights = self.bridges.lights.iter().filter(|(id, _)| *id == b.id).map(|(_, l)| {
                 let (bridge, light) = (b.id.clone(), l.id.clone());
                 let id = format!("hue {bridge} {light}");
-                let patched = self.hue_channel(&bridge, &light);
+                let patched = self.hue_channel(&bridge, &light, cx);
                 let label = match patched {
                     Some(channel) => format!("{} (channel {channel})", l.name),
                     None => l.name.clone(),
@@ -333,13 +335,13 @@ impl Console {
                 if patched.is_some() { el.opacity(0.5) } else { el.on_click(cx.listener(move |this, _, _, cx| this.toggle_hue_light(&bridge, &light, cx))) }
             });
             let lights: Vec<_> = lights.collect();
-            let none = lights.is_empty().then(|| note(self.desk.output.hue_problem(&b.id).unwrap_or_else(|| "No lights found".into())));
+            let none = lights.is_empty().then(|| note(self.desk.read(cx).output.hue_problem(&b.id).unwrap_or_else(|| "No lights found".into())));
             div().flex().flex_col().gap(px(4.)).child(div().text_xs().text_color(Theme::text_muted()).child(b.name.clone())).child(div().flex().flex_wrap().gap(px(4.)).children(lights).children(none))
         });
         div().flex().flex_col().gap(px(8.)).child(div().id("hue-lights").max_h(px(120.)).overflow_y_scroll().flex().flex_col().gap(px(8.)).children(bridges))
     }
 
-    fn render_fixture_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_fixture_editor(&self, cx: &Context<Self>) -> AnyElement {
         let Some(e) = &self.editor else { return div().into_any_element() };
         let t = &e.t;
         let mode = &t.modes[e.mode.min(t.modes.len() - 1)];

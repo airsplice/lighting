@@ -3,7 +3,8 @@
 use super::*;
 
 impl Console {
-    pub(super) fn render_color(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn render_color(&self, cx: &Context<Self>) -> gpui::Div {
+        let desk = self.desk.read(cx);
         let modes = ColorMode::ALL.map(|m| {
             pill(gpui::SharedString::from(format!("color-mode-{m:?}")), m.label(), self.color_mode == m)
                 .debug_selector(move || format!("color mode {}", m.label()))
@@ -30,8 +31,8 @@ impl Console {
             }
             ColorMode::Hsv => self.render_hsv(cx),
             ColorMode::Rgb => {
-                let params: Vec<Param> = self.desk.selected_params().into_iter().filter(|p| crate::ui::console::PICKER.contains(p)).collect();
-                let hex = self.desk.shown_rgb().map(color::to_hex).unwrap_or_default();
+                let params: Vec<Param> = desk.selected_params().into_iter().filter(|p| crate::ui::console::PICKER.contains(p)).collect();
+                let hex = desk.shown_rgb().map(color::to_hex).unwrap_or_default();
                 div()
                     .flex()
                     .flex_col()
@@ -43,8 +44,8 @@ impl Console {
         div().flex().flex_col().gap(px(8.)).child(header).child(body)
     }
 
-    pub(super) fn render_hsv(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let [h, s, v] = self.shown_hsv();
+    pub(super) fn render_hsv(&self, cx: &Context<Self>) -> gpui::Div {
+        let [h, s, v] = self.shown_hsv(cx);
         let rgba = |[r, g, b]: [f32; 3]| -> Hsla { Rgba { r, g, b, a: 1.0 }.into() };
         let pure = rgba(color::hsv_to_rgb(h, 1.0, 1.0));
         let white: Hsla = gpui::white();
@@ -86,10 +87,10 @@ impl Console {
                 cx.stop_propagation();
                 this.start_drag(Drag::Hue, e.position, e.modifiers.shift, cx);
             }));
-        let labeled = |label: &'static str, field: Field, shown: String, cx: &mut Context<Self>| {
+        let labeled = |label: &'static str, field: Field, shown: String, cx: &Context<Self>| {
             div().flex().items_center().gap(px(2.)).text_xs().child(div().text_color(Theme::text_muted()).child(label)).child(self.value_el(field, shown, Theme::text(), 40., cx))
         };
-        let hex = self.desk.shown_rgb().map(color::to_hex).unwrap_or_default();
+        let hex = self.desk.read(cx).shown_rgb().map(color::to_hex).unwrap_or_default();
         div()
             .flex()
             .flex_col()

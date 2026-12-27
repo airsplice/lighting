@@ -3,10 +3,11 @@
 use super::*;
 
 impl Console {
-    pub(super) fn render_pan_tilt(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let pan = self.desk.shown_value(Param::PAN).unwrap_or(0.5);
-        let tilt = self.desk.shown_value(Param::TILT).unwrap_or(0.5);
-        let manual = self.desk.is_manual(Param::PAN) || self.desk.is_manual(Param::TILT);
+    pub(super) fn render_pan_tilt(&self, cx: &Context<Self>) -> gpui::Div {
+        let desk = self.desk.read(cx);
+        let pan = desk.shown_value(Param::PAN).unwrap_or(0.5);
+        let tilt = desk.shown_value(Param::TILT).unwrap_or(0.5);
+        let manual = desk.is_manual(Param::PAN) || desk.is_manual(Param::TILT);
         let ring = if manual { Theme::error() } else { Theme::accent() };
         let dragging = self.pointer.drag == Some(Drag::PanTilt);
         let line = || div().absolute().bg(Theme::border_variant());
@@ -51,9 +52,9 @@ impl Console {
                 cx.stop_propagation();
                 this.start_drag(Drag::PanTilt, e.position, e.modifiers.shift, cx);
             }));
-        let labeled = |p: Param, cx: &mut Context<Self>| {
-            let v = self.desk.shown_value(p).unwrap_or(0.5);
-            div().flex().items_center().gap(px(2.)).text_xs().child(div().text_color(Theme::text_muted()).child(p.name())).child(self.value_el(Field::Param(p), format!("{}%", self.desk.info(p).typed(v)), self.param_color(p), 52., cx))
+        let labeled = |p: Param, cx: &Context<Self>| {
+            let v = desk.shown_value(p).unwrap_or(0.5);
+            div().flex().items_center().gap(px(2.)).text_xs().child(div().text_color(Theme::text_muted()).child(p.name())).child(self.value_el(Field::Param(p), format!("{}%", desk.info(p).typed(v)), self.param_color(p, cx), 52., cx))
         };
         div()
             .flex()

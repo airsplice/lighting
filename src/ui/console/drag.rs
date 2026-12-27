@@ -7,7 +7,7 @@ impl Console {
         self.commit_editing(cx);
         self.pointer.drag = Some(drag);
         if drag == Drag::PanTilt {
-            self.start_pad(at, fine);
+            self.start_pad(at, fine, cx);
             cx.notify();
         } else {
             self.update_drag(at, fine, cx);
@@ -15,14 +15,14 @@ impl Console {
     }
 
     /// Grab the pan and tilt pad.
-    pub(super) fn start_pad(&mut self, at: Point<Pixels>, fine: bool) {
-        let pan = self.desk.shown_value(Param::PAN).unwrap_or(0.5);
-        let tilt = self.desk.shown_value(Param::TILT).unwrap_or(0.5);
+    pub(super) fn start_pad(&mut self, at: Point<Pixels>, fine: bool, cx: &mut App) {
+        let pan = self.desk.read(cx).shown_value(Param::PAN).unwrap_or(0.5);
+        let tilt = self.desk.read(cx).shown_value(Param::TILT).unwrap_or(0.5);
         let Some(bounds) = self.pointer.bounds(Drag::PanTilt) else { return };
         let grab = PadGrab::press(bounds, at, pan, tilt, fine);
-        self.program(Param::PAN, grab.pan);
-        self.program(Param::TILT, grab.tilt);
-        self.desk.push_frame();
+        self.program(Param::PAN, grab.pan, cx);
+        self.program(Param::TILT, grab.tilt, cx);
+        self.desk.as_mut(cx).push_frame();
         self.pointer.pad = Some(grab);
     }
 
@@ -34,16 +34,15 @@ impl Console {
                 let Some(grab) = self.pointer.pad else { return };
                 // Switching Shift mid-drag carries on from where the handle is.
                 if grab.fine != fine {
-                    let pan = self.desk.shown_value(Param::PAN).unwrap_or(grab.pan);
-                    let tilt = self.desk.shown_value(Param::TILT).unwrap_or(grab.tilt);
+                    let pan = self.desk.read(cx).shown_value(Param::PAN).unwrap_or(grab.pan);
+                    let tilt = self.desk.read(cx).shown_value(Param::TILT).unwrap_or(grab.tilt);
                     self.pointer.pad = Some(PadGrab { at, pan, tilt, fine });
                     return;
                 }
                 let (pan, tilt) = grab.moved(bounds, at);
-                self.program(Param::PAN, pan);
-                self.program(Param::TILT, tilt);
-                self.desk.push_frame();
-                cx.notify();
+                self.program(Param::PAN, pan, cx);
+                self.program(Param::TILT, tilt, cx);
+                self.desk.as_mut(cx).push_frame();
             }
             Drag::SatVal => {
                 let (s, v) = pointer::pad_values(bounds, at);
@@ -56,7 +55,7 @@ impl Console {
                     Drag::Param(p) => self.set_param(p, f, cx),
                     Drag::Master => self.set_master(f, cx),
                     _ => {
-                        let [_, s, v] = self.shown_hsv();
+                        let [_, s, v] = self.shown_hsv(cx);
                         // A grey or black has no hue to change: show it at full.
                         let (s, v) = if s < 0.05 || v < 0.05 { (1.0, 1.0) } else { (s, v) };
                         self.set_hsv([f * 360.0, s, v], cx);

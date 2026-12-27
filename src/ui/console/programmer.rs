@@ -6,44 +6,41 @@ use super::*;
 
 impl Console {
     pub(in crate::ui) fn click_channel(&mut self, channel: u32, add: bool, cx: &mut Context<Self>) {
-        selection::click(&mut self.desk.selected, channel, add);
+        selection::click(&mut self.desk.as_mut(cx).selected, channel, add);
         cx.notify();
     }
 
     pub(in crate::ui) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.desk.select_all();
-        cx.notify();
+        self.desk.as_mut(cx).select_all();
     }
 
     pub(in crate::ui) fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
         } else {
-            self.desk.selected.clear();
+            self.desk.as_mut(cx).selected.clear();
         }
         cx.notify();
     }
 
     /// Set `param` by hand on every selected channel that has it.
     pub(in crate::ui) fn set_param(&mut self, param: Param, value: f32, cx: &mut Context<Self>) {
-        self.program(param, value);
-        self.desk.push_frame();
-        cx.notify();
+        self.program(param, value, cx);
+        self.desk.as_mut(cx).push_frame();
     }
 
     /// Set the selected channels to a color given as red, green and blue.
     /// A fixture with a white emitter makes the part the three share with
     /// it; one with color filters takes cyan, magenta and yellow.
     pub(in crate::ui) fn set_rgb(&mut self, rgb: [f32; 3], cx: &mut Context<Self>) {
-        self.program_rgb(rgb);
-        self.desk.push_frame();
-        cx.notify();
+        self.program_rgb(rgb, cx);
+        self.desk.as_mut(cx).push_frame();
     }
 
     /// The shown color as hue, saturation and brightness. Greys and black
     /// keep the picker's last hue.
-    pub(in crate::ui) fn shown_hsv(&self) -> [f32; 3] {
-        let [h, s, v] = color::rgb_to_hsv(self.desk.shown_rgb().unwrap_or([1.0; 3]));
+    pub(in crate::ui) fn shown_hsv(&self, cx: &App) -> [f32; 3] {
+        let [h, s, v] = color::rgb_to_hsv(self.desk.read(cx).shown_rgb().unwrap_or([1.0; 3]));
         [if s <= 0.001 || v <= 0.001 { self.hue } else { h }, s, v]
     }
 
@@ -54,8 +51,8 @@ impl Console {
     }
 
     /// The programmer's tab order: the values with a field showing.
-    pub(in crate::ui) fn value_fields(&self) -> Vec<Param> {
-        self.desk.selected_params().into_iter().filter(|p| !PICKER.contains(p) || self.color_mode == ColorMode::Rgb).collect()
+    pub(in crate::ui) fn value_fields(&self, cx: &App) -> Vec<Param> {
+        self.desk.read(cx).selected_params().into_iter().filter(|p| !PICKER.contains(p) || self.color_mode == ColorMode::Rgb).collect()
     }
 
     pub(in crate::ui) fn full(&mut self, _: &Full, _: &mut Window, cx: &mut Context<Self>) {
@@ -82,19 +79,19 @@ impl Console {
 
     /// Set `param` on the selected channels (`Desk::program`), keeping the
     /// show if that went into the cue edited blind.
-    pub(super) fn program(&mut self, param: Param, value: f32) {
-        if self.desk.program(param, value) {
+    pub(super) fn program(&mut self, param: Param, value: f32, cx: &mut App) {
+        if self.desk.as_mut(cx).program(param, value) {
             self.doc.edited();
-            self.doc.keep(&self.desk.show);
+            self.doc.keep(&self.desk.read(cx).show);
         }
     }
 
     /// Set the selected channels' color (`Desk::program_rgb`), keeping the
     /// show if that went into the cue edited blind.
-    pub(super) fn program_rgb(&mut self, rgb: [f32; 3]) {
-        if self.desk.program_rgb(rgb) {
+    pub(super) fn program_rgb(&mut self, rgb: [f32; 3], cx: &mut App) {
+        if self.desk.as_mut(cx).program_rgb(rgb) {
             self.doc.edited();
-            self.doc.keep(&self.desk.show);
+            self.doc.keep(&self.desk.read(cx).show);
         }
     }
 }

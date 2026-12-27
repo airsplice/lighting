@@ -72,8 +72,8 @@ pub fn channel_list(channels: impl IntoIterator<Item = u32>) -> String {
 }
 
 impl Console {
-    fn field_el(&self, field: Field, placeholder: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        let (text, editing) = self.field_shown(field);
+    fn field_el(&self, field: Field, placeholder: &str, cx: &Context<Self>) -> impl IntoElement {
+        let (text, editing) = self.field_shown(field, cx);
         crate::ui::widgets::field(field.id(), &text, placeholder, editing, self.invalid == Some(field)).debug_selector(move || field.id().to_string()).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
@@ -157,10 +157,10 @@ impl Render for Console {
                     .flex()
                     .child(self.render_cues(cx))
                     .child(center)
-                    .when(self.view == View::Live && !self.desk.show.patch.is_empty(), |el| el.child(self.render_programmer(cx))),
+                    .when(self.view == View::Live && !self.desk.read(cx).show.patch.is_empty(), |el| el.child(self.render_programmer(cx))),
             )
             .child(self.render_playback(cx))
-            .child(self.render_status_bar())
+            .child(self.render_status_bar(cx))
             .children(settings)
     }
 }

@@ -26,23 +26,23 @@ fn frame_timing(cx: &mut gpui::TestAppContext) {
     println!("{} fixtures, {} cues, {} values per look", show.patch.len(), show.cues.len(), show.home().len());
     let numbers: Vec<CueNumber> = show.cues.iter().map(|c| c.number).collect();
     view.update(cx, |c, cx| {
-        c.load_show(show);
+        c.load_show(show, cx);
         cx.notify();
     });
     cx.run_until_parked();
     let mut t = 100.0;
-    let revision = view.read_with(cx, |c, _| c.desk.show.revision());
+    let revision = view.read_with(cx, |c, cx| c.desk.read(cx).show.revision());
     for start in [5, 220, numbers.len() - 12] {
         println!("-- from cue {}", numbers[start]);
         let (mut go, mut tick, mut push, mut keep, mut render, mut draw, mut look, mut source, mut rgb) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
         view.update(cx, |c, cx| {
-            c.desk.fake_now = Some(t);
+            c.desk.as_mut(cx).fake_now = Some(t);
             c.go_to(numbers[start], cx);
         });
         for i in 1..=8 {
             t += 0.4;
             view.update(cx, |c, cx| {
-                c.desk.fake_now = Some(t);
+                c.desk.as_mut(cx).fake_now = Some(t);
                 let s = Instant::now();
                 c.go_next(cx);
                 go.push(ms(s));
@@ -50,33 +50,33 @@ fn frame_timing(cx: &mut gpui::TestAppContext) {
             for _ in 0..4 {
                 t += 0.1;
                 view.update(cx, |c, cx| {
-                    c.desk.fake_now = Some(t);
+                    c.desk.as_mut(cx).fake_now = Some(t);
                     let s = Instant::now();
                     c.tick(cx);
                     tick.push(ms(s));
                     let s = Instant::now();
-                    c.desk.push_frame();
+                    c.desk.as_mut(cx).push_frame();
                     push.push(ms(s));
                     let s = Instant::now();
-                    let _ = c.desk.engine.render(&c.desk.show, t);
+                    let _ = c.desk.read(cx).engine.render(&c.desk.read(cx).show, t);
                     render.push(ms(s));
                     let s = Instant::now();
-                    c.keep_stage(false);
+                    c.keep_stage(false, cx);
                     keep.push(ms(s));
                     // What each tile asks for, for the first 60 channels.
                     let s = Instant::now();
-                    let _ = c.desk.look();
+                    let _ = c.desk.read(cx).look();
                     look.push(ms(s));
                     let s = Instant::now();
-                    for f in c.desk.show.patch.iter().take(60) {
-                        for p in c.desk.show.params(f) {
-                            let _ = c.desk.source((f.channel, p.param));
+                    for f in c.desk.read(cx).show.patch.iter().take(60) {
+                        for p in c.desk.read(cx).show.params(f) {
+                            let _ = c.desk.read(cx).source((f.channel, p.param));
                         }
                     }
                     source.push(ms(s));
                     let s = Instant::now();
-                    for f in c.desk.show.patch.iter().take(60) {
-                        let _ = c.desk.shown_rgb_of(f.channel);
+                    for f in c.desk.read(cx).show.patch.iter().take(60) {
+                        let _ = c.desk.read(cx).shown_rgb_of(f.channel);
                     }
                     rgb.push(ms(s));
                     cx.notify();
@@ -101,12 +101,12 @@ fn frame_timing(cx: &mut gpui::TestAppContext) {
         println!("tiles: shown_rgb_of x60          {}", stats(&rgb));
     }
     // Nothing that runs each tick or frame takes the show to change it.
-    assert_eq!(view.read_with(cx, |c, _| c.desk.show.revision()), revision, "a tick or a frame stamped the show");
+    assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).show.revision()), revision, "a tick or a frame stamped the show");
     // The same window with no cue list to draw, to tell the cue rows from the tiles.
-    let mut bare = view.read_with(cx, |c, _| (*c.desk.show).clone());
+    let mut bare = view.read_with(cx, |c, cx| (*c.desk.read(cx).show).clone());
     bare.cues.clear();
     view.update(cx, |c, cx| {
-        c.load_show(bare);
+        c.load_show(bare, cx);
         cx.notify();
     });
     let mut draw = vec![];
