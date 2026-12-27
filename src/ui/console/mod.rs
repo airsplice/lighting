@@ -275,7 +275,7 @@ impl Console {
         console.refresh_ports(cx);
         console.output.set_hue_bridges(&console.bridges.paired);
         console.load_show(show);
-        let problems = [console.doc.problem.take(), console.remembered.problem.take(), console.remote.set_aside.take()];
+        let problems = [console.doc.problem.take(), console.remembered.problem.take(), console.remote.set_aside.take(), console.bridges.problem.take()];
         problems.into_iter().for_each(|problem| console.report(problem));
         if let Some(stage) = stage {
             console.playing(|c| c.engine = Engine::restore(&c.show, stage));

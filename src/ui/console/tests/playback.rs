@@ -241,7 +241,7 @@ fn the_stage_is_as_it_was_left_at_the_next_launch_unless_set_to_start_dark(cx: &
     click(cx, "launch-choice", Modifiers::none());
     view.read_with(cx, |c, _| c.remembered.flush());
     assert!(!std::fs::read_to_string(dir.join("stage.json")).unwrap().contains("0.25"), "nothing of the stage is kept");
-    let (view, cx) = console(cx, Some(store));
+    let (view, cx) = console(cx, Some(store.clone()));
     view.read_with(cx, |c, _| assert_eq!((stage(c), c.remembered.on, c.show.cues.len() > 1), ((None, Look::new(), 1.0, false), false, true)));
     // A stage that cannot be read, or that a newer version kept, is set
     // aside whole and said so; the console starts dark, and still brings
