@@ -49,6 +49,7 @@ Rules that hold the layers apart:
 | `hue` | one for each paired Philips Hue bridge: lists its lights and entertainment areas, sends one light at a time its latest state, at most ten a second, and starts, watches and stops the stream |
 | `hue stream` | while a bridge is streamed to: sends its entertainment area's lights their states 50 times a second |
 | `remote-osc` | while remote control is on: reads OSC from its UDP port and queues the commands, which the DMX thread carries out |
+| `fixture-library` | once, at launch: reads the Open Fixture Library that ships with the console. A library search before it is done finds the console's own types and the ones made here, and is made again when it is |
 | `hue pairing` | while pairing: asks the bridge for a key each second until its button is pressed |
 
 sACN is sent as source `output::cid` (a UUID made once and kept in `sacn.json`

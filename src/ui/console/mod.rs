@@ -380,7 +380,12 @@ impl Console {
         self.exchange();
         let busy = self.engine.is_busy(now) || self.pointer.drag.is_some();
         self.keep_stage(false);
-        if self.tick_hue() || std::mem::take(&mut self.news) || busy || self.was_busy {
+        // The Open Fixture Library, read off this thread, is in the search.
+        let arrived = self.library.arrived();
+        if arrived {
+            self.add.found = self.library.search(&self.add.query);
+        }
+        if arrived || self.tick_hue() || std::mem::take(&mut self.news) || busy || self.was_busy {
             cx.notify();
         }
         self.was_busy = busy;

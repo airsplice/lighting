@@ -22,6 +22,9 @@ pub(super) fn console(cx: &mut gpui::TestAppContext, store: Option<PathBuf>) -> 
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut c = Console::new(store, Output::silent(), window, cx);
         c.fake_now = Some(0.0);
+        // As a console a moment after launch has it.
+        c.library.wait_for_ofl();
+        c.search_library("");
         c
     });
     // A test window's first frame takes no clicks; a real one is drawn

@@ -5,6 +5,7 @@
 //! folder beside the working show.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use airsplice_fixture::hue::Hue as Part;
 use airsplice_fixture::{Address, Attribute, Control, FixtureType, Mode, Protocol, Range, gdtf, library};
@@ -140,11 +141,34 @@ pub struct Found {
     pub title: String,
 }
 
-#[derive(Default)]
+/// The Open Fixture Library's types, once they have been read.
+type Ofl = Arc<OnceLock<Vec<FixtureType>>>;
+
+/// The Open Fixture Library that ships with the console: read once for the
+/// life of the program, on a thread of its own started when the first
+/// library is made, since inflating and parsing it takes a moment that
+/// launch must not wait for.
+fn shipped() -> Ofl {
+    static SHIPPED: OnceLock<Ofl> = OnceLock::new();
+    SHIPPED
+        .get_or_init(|| {
+            let ofl = Ofl::default();
+            let theirs = ofl.clone();
+            // Without the thread it is read the first time a type is asked for.
+            let _ = std::thread::Builder::new().name("fixture-library".into()).spawn(move || {
+                theirs.get_or_init(library::ofl);
+            });
+            ofl
+        })
+        .clone()
+}
+
 pub struct Library {
     builtin: Vec<FixtureType>,
-    /// Loaded the first time it is searched.
-    ofl: Option<Vec<FixtureType>>,
+    /// Read off the window's thread; searched once it is there.
+    ofl: Ofl,
+    /// A search was made before the Open Fixture Library was read.
+    partial: bool,
     /// Made or imported here, sorted by title.
     own: Vec<FixtureType>,
     dir: Option<PathBuf>,
@@ -153,6 +177,11 @@ pub struct Library {
 impl Library {
     /// The types kept in `dir`; none, and nothing saved, without one.
     pub fn new(dir: Option<PathBuf>) -> Self {
+        Self::with_ofl(dir, shipped())
+    }
+
+    /// `new`, with the Open Fixture Library from `ofl` once it is there.
+    fn with_ofl(dir: Option<PathBuf>, ofl: Ofl) -> Self {
         let mut own = Vec::new();
         if let Some(entries) = dir.as_deref().and_then(|d| std::fs::read_dir(d).ok()) {
             for e in entries.flatten() {
@@ -167,7 +196,7 @@ impl Library {
                 }
             }
         }
-        let mut lib = Library { builtin: builtin(), ofl: None, own, dir };
+        let mut lib = Library { builtin: builtin(), ofl, partial: false, own, dir };
         lib.sort();
         lib
     }
@@ -176,20 +205,36 @@ impl Library {
         self.own.sort_by_key(|t| t.title().to_lowercase());
     }
 
-    fn ofl(&mut self) -> &[FixtureType] {
-        self.ofl.get_or_insert_with(library::ofl)
+    /// The Open Fixture Library, read here if its thread has not yet: for
+    /// a type asked for by key, which is one a search found (so it is
+    /// there) or one the show already has.
+    fn ofl(&self) -> &[FixtureType] {
+        self.ofl.get_or_init(library::ofl)
+    }
+
+    /// Whether the Open Fixture Library has been read since a search that
+    /// went without it, once: that search is worth making again.
+    pub fn arrived(&mut self) -> bool {
+        let arrived = self.partial && self.ofl.get().is_some();
+        self.partial &= !arrived;
+        arrived
+    }
+
+    /// Wait until the Open Fixture Library has been read (tests).
+    #[cfg(test)]
+    pub fn wait_for_ofl(&self) {
+        self.ofl();
     }
 
     /// Types whose title has every word of `query` (all of them when it is
     /// empty): the console's own first, then this computer's, then the
     /// Open Fixture Library's; titles starting with the query before the
-    /// rest.
+    /// rest. Until the Open Fixture Library has been read, without it:
+    /// `arrived` says when to search again.
     pub fn search(&mut self, query: &str) -> Vec<Found> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        if self.ofl.is_none() {
-            self.ofl = Some(library::ofl());
-        }
-        let ofl = self.ofl.as_deref().unwrap_or_default();
+        let ofl = self.ofl.get().map_or(&[][..], Vec::as_slice);
+        self.partial = ofl.is_empty();
         let first = words.first().cloned().unwrap_or_default();
         let mut found: Vec<(bool, usize, Found)> = self
             .builtin
@@ -210,7 +255,7 @@ impl Library {
         found.into_iter().map(|(_, _, f)| f).collect()
     }
 
-    pub fn get(&mut self, key: &str) -> Option<FixtureType> {
+    pub fn get(&self, key: &str) -> Option<FixtureType> {
         if let Some(t) = self.builtin.iter().chain(&self.own).find(|t| t.key == key) {
             return Some(t.clone());
         }
@@ -306,6 +351,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("airsplice-lighting-fixtures-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut lib = Library::new(Some(dir.clone()));
+        lib.wait_for_ofl();
         let found = lib.search("dimmer pack");
         assert_eq!(found[0].key, "ofl/generic/4-channel-dimmer-pack");
         assert_eq!(lib.search("")[0].key, "airsplice/dimmer", "the console's own first");
@@ -320,5 +366,20 @@ mod tests {
         assert!(!Library::new(Some(dir.clone())).is_own(&t.key));
         assert_eq!((source_label("ofl/a/b"), source_label(PLAYER), source_label("own/1")), ("OFL", "Built in", "Made here"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_search_does_not_wait_for_the_open_fixture_library() {
+        let ofl = Ofl::default();
+        let mut lib = Library::with_ofl(None, ofl.clone());
+        // Not read yet: the console's own types are found, and nothing waits.
+        assert!(lib.search("dimmer").iter().all(|f| f.key.starts_with(OWN_PREFIX)));
+        assert!(ofl.get().is_none(), "the search did not read it");
+        assert!(!lib.arrived());
+        let _ = ofl.set(library::ofl());
+        assert!(lib.arrived(), "now worth searching again");
+        assert!(!lib.arrived(), "said once");
+        assert_eq!(lib.search("dimmer pack")[0].key, "ofl/generic/4-channel-dimmer-pack");
+        assert!(!lib.arrived(), "a search with it has nothing more to wait for");
     }
 }
