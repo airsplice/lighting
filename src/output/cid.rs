@@ -7,7 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
+use airsplice_file::store::{Loaded, Store};
 use serde::{Deserialize, Serialize};
+
+use crate::kept;
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
@@ -54,25 +57,26 @@ pub fn from_text(text: &str) -> Option<[u8; 16]> {
 }
 
 /// This console's id: the one kept at `path`, or a new one, which is kept.
-/// With no `path` (tests), a new one each time.
-pub fn open(path: Option<&Path>) -> [u8; 16] {
-    let Some(path) = path else { return make() };
-    if let Some(id) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok()).and_then(|k| from_text(&k.cid)) {
-        return id;
-    }
-    let id = make();
-    let write = || -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&Kept { cid: to_text(&id) })?)?;
-        std::fs::rename(&tmp, path)
+/// With no `path` (tests), a new one each time. A file that is there and
+/// holds no id is set aside, not written over: then also what to tell the
+/// operator.
+pub fn open(path: Option<&Path>) -> ([u8; 16], Option<String>) {
+    let Some(path) = path else { return (make(), None) };
+    let store = Store::new(path, kept::VERSION);
+    let read = store.load_with(|_, bytes| {
+        let kept: Kept = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        from_text(&kept.cid).ok_or_else(|| format!("cid: \"{}\" is not an id", kept.cid))
+    });
+    let problem = match read {
+        Loaded::Read(id) => return (id, None),
+        Loaded::Missing => None,
+        Loaded::SetAside(aside) => Some(aside.notice("This console's sACN id")),
     };
-    if let Err(e) = write() {
+    let id = make();
+    if let Err(e) = store.save(&Kept { cid: to_text(&id) }) {
         log::warn!("could not keep the sACN id at {}: {e}", path.display());
     }
-    id
+    (id, problem)
 }
 
 #[cfg(test)]
@@ -85,20 +89,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let store = dir.join("working.json");
         let file = path(Some(&store)).unwrap();
-        let first = open(Some(&file));
-        assert_eq!(open(Some(&file)), first, "the next launch");
+        let first = open(Some(&file)).0;
+        assert_eq!(open(Some(&file)), (first, None), "the next launch");
         assert_ne!(first, [0; 16]);
         assert_eq!((first[6] >> 4, first[8] >> 6), (4, 2), "a version 4 UUID");
         assert_eq!(from_text(&to_text(&first)), Some(first));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{{\n  \"version\": 1,\n  \"cid\": \"{}\"\n}}", to_text(&first)));
         // Another computer's settings folder: another id.
-        let other = open(Some(&dir.join("elsewhere").join("sacn.json")));
+        let other = open(Some(&dir.join("elsewhere").join("sacn.json"))).0;
         assert_ne!(other, first);
-        // A file that is not an id is replaced, not trusted.
+        // As the build before this one kept it, with no version: the same
+        // console.
+        std::fs::write(&file, format!(r#"{{"cid":"{}"}}"#, to_text(&other))).unwrap();
+        assert_eq!(open(Some(&file)), (other, None));
+        assert_ne!(open(None).0, open(None).0, "tests keep nothing");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_holds_no_id_or_is_newer_is_set_aside_and_a_new_id_is_kept() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-cid-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sacn.json");
+        let asides = ["sacn.rejected.json", "sacn.rejected-2.json", "sacn.rejected-3.json"];
+        let newer = format!(r#"{{"version": 2, "cid": "{}"}}"#, to_text(&make()));
+        for (bad, aside) in [r#"{"cid":"not an id"}"#, "{ half an", newer.as_str()].into_iter().zip(asides) {
+            std::fs::write(&file, bad).unwrap();
+            let (id, problem) = open(Some(&file));
+            let problem = problem.expect("said nothing of a file it did not use");
+            assert!(problem.starts_with("This console's sACN id was not opened (") && problem.ends_with(&format!("; it is set aside as {aside}")), "{problem}");
+            assert_eq!(std::fs::read_to_string(dir.join(aside)).unwrap(), bad, "set aside whole");
+            // The new id is kept in its place: the next launch has it.
+            assert_eq!(open(Some(&file)), (id, None));
+        }
+        // The notice names what was wrong with it.
         std::fs::write(&file, r#"{"cid":"not an id"}"#).unwrap();
-        let again = open(Some(&file));
-        assert_ne!(again, first);
-        assert_eq!(open(Some(&file)), again);
-        assert_ne!(open(None), open(None), "tests keep nothing");
+        assert_eq!(open(Some(&file)).1.as_deref(), Some("This console's sACN id was not opened (cid: \"not an id\" is not an id); it is set aside as sacn.rejected-4.json"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

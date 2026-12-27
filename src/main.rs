@@ -79,7 +79,15 @@ fn main() {
                 focus: true,
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Console::new(store, Output::start_as(airsplice_lighting::output::cid::open(cid.as_deref())), window, cx)),
+            |window, cx| {
+                let (cid, problem) = airsplice_lighting::output::cid::open(cid.as_deref());
+                cx.new(|cx| {
+                    let mut console = Console::new(store, Output::start_as(cid), window, cx);
+                    // An id that could not be read was set aside.
+                    console.report(problem);
+                    console
+                })
+            },
         )
         .expect("failed to open the main window");
         cx.on_window_closed(|cx| {
