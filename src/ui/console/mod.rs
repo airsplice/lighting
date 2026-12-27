@@ -212,7 +212,7 @@ impl Console {
             // So does the working show's writer: an edit just before
             // quitting is on disk before the process ends.
             // And the writers of the other kept files.
-            let writes: Vec<_> = [this.doc.writes(), this.remote.writes()].into_iter().flatten().collect();
+            let writes: Vec<_> = [this.doc.writes(), this.remote.writes(), this.remembered.writes()].into_iter().flatten().collect();
             let (busy, executor) = (this.saves.busy.clone(), cx.background_executor().clone());
             async move {
                 while busy.load(std::sync::atomic::Ordering::Acquire) || writes.iter().any(|w| !w.idle()) {
@@ -275,7 +275,7 @@ impl Console {
         console.refresh_ports(cx);
         console.output.set_hue_bridges(&console.bridges.paired);
         console.load_show(show);
-        let problems = [console.doc.problem.take(), console.remote.set_aside.take()];
+        let problems = [console.doc.problem.take(), console.remembered.problem.take(), console.remote.set_aside.take()];
         problems.into_iter().for_each(|problem| console.report(problem));
         if let Some(stage) = stage {
             console.playing(|c| c.engine = Engine::restore(&c.show, stage));

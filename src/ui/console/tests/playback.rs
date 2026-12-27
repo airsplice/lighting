@@ -218,10 +218,20 @@ fn the_stage_is_as_it_was_left_at_the_next_launch_unless_set_to_start_dark(cx: &
             c.engine.blackout = true;
             // As on quitting.
             c.keep_stage(true);
+            c.remembered.flush();
             assert!(c.engine.active().is_some());
             stage(c)
         })
     };
+    // Kept with its version; as the build before this one kept it, with
+    // none, it comes back the same.
+    let kept = std::fs::read_to_string(dir.join("stage.json")).unwrap();
+    assert!(kept.starts_with("{\n  \"version\": 1,\n  \"remember\": true,"), "{kept}");
+    {
+        let (view, cx) = console(cx, Some(store.clone()));
+        assert_eq!(view.read_with(cx, |c, _| (stage(c), c.notice.clone())), (left.clone(), None));
+    }
+    std::fs::write(dir.join("stage.json"), kept.replacen("  \"version\": 1,\n", "", 1)).unwrap();
     let (view, cx) = console(cx, Some(store.clone()));
     assert_eq!(view.read_with(cx, |c, _| stage(c)), left);
     view.read_with(cx, |c, _| assert!(!c.engine.is_busy(0.0), "at once, with no fade"));
@@ -229,9 +239,23 @@ fn the_stage_is_as_it_was_left_at_the_next_launch_unless_set_to_start_dark(cx: &
     cx.simulate_keystrokes("secondary-,");
     click(cx, "settings-tab-startup", Modifiers::none());
     click(cx, "launch-choice", Modifiers::none());
+    view.read_with(cx, |c, _| c.remembered.flush());
     assert!(!std::fs::read_to_string(dir.join("stage.json")).unwrap().contains("0.25"), "nothing of the stage is kept");
     let (view, cx) = console(cx, Some(store));
     view.read_with(cx, |c, _| assert_eq!((stage(c), c.remembered.on, c.show.cues.len() > 1), ((None, Look::new(), 1.0, false), false, true)));
+    // A stage that cannot be read, or that a newer version kept, is set
+    // aside whole and said so; the console starts dark, and still brings
+    // the stage back next time.
+    for (bad, aside) in [(r#"{"remember": true, "stage": {"grand_master": "half"#, "stage.rejected.json"), (r#"{"version": 2, "remember": true, "stage": {"blackout": true}}"#, "stage.rejected-2.json")] {
+        std::fs::write(dir.join("stage.json"), bad).unwrap();
+        let (view, cx) = console(cx, Some(store.clone()));
+        view.read_with(cx, |c, _| {
+            assert_eq!((stage(c), c.remembered.on), ((None, Look::new(), 1.0, false), true));
+            let notice = c.notice.clone().expect("said nothing of a stage it did not use");
+            assert!(notice.1 && notice.0.starts_with("The stage kept from last time was not opened (") && notice.0.ends_with(&format!("; it is set aside as {aside}")), "{notice:?}");
+        });
+        assert_eq!(std::fs::read_to_string(dir.join(aside)).unwrap(), bad);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
