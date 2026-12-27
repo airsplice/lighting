@@ -21,6 +21,7 @@
 //! | `pointer` | the drag under way, where draggable controls were drawn, pad geometry |
 //! | `hue` | the Philips Hue bridges paired and their lights |
 //! | `selection` | how a click changes which channels are selected; the color mode |
+//! | `type_editor` | the fixture type being made or changed, and every edit to it |
 //!
 //! The rest are `impl Console` by area, each acting across the show, the
 //! engine and the models: `playback`, `blind`, `programmer`, `drag`, `cues`,
@@ -42,6 +43,7 @@ mod remote;
 mod selection;
 mod settings;
 mod stage;
+mod type_editor;
 mod typing;
 
 use std::collections::BTreeSet;
@@ -52,7 +54,8 @@ use gpui::{App, AppContext, Context, Entity, FocusHandle, KeyBinding, KeyDownEve
 pub use document::Document;
 pub use field::{EditorField, Editing, Field, Typed};
 pub use hue::Bridges;
-pub use patch::{AddForm, Menu, TypeEditor, mode_label};
+pub use patch::{AddForm, Menu, mode_label};
+pub use type_editor::TypeEditor;
 pub use crate::desk::{PICKER, SHARED};
 pub use pointer::{Drag, PadGrab, Pointer};
 pub use selection::ColorMode;

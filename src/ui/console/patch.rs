@@ -1,7 +1,7 @@
 //! The patch: finding fixture types in the library and adding them, the
 //! fixture editor, and the output settings.
 
-use airsplice_fixture::{Address, Attribute, Control, Destination, FixtureType, Midi, Mode, Protocol as Speaks, Range};
+use airsplice_fixture::{Attribute, Control, Destination, FixtureType, Mode, Protocol as Speaks};
 
 use super::*;
 use crate::show::library::{self, Found, Library};
@@ -78,60 +78,11 @@ impl AddForm {
     }
 }
 
-/// A fixture type being made or changed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TypeEditor {
-    pub t: FixtureType,
-    /// As it was, to carry cue values over when controls are renamed.
-    pub original: Option<FixtureType>,
-    /// The type it is a copy of, when made from a patched fixture: saving
-    /// moves that type's fixtures onto it.
-    pub replaces: Option<String>,
-    /// The mode shown.
-    pub mode: usize,
-    /// The control whose ranges are open.
-    pub open: Option<usize>,
-}
-
 /// A list of choices open over the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
     /// A control's attribute, in the editor.
     Attribute(usize),
-}
-
-/// A new control for `protocol`, after `controls`.
-pub fn new_control(protocol: Speaks, controls: &[Control]) -> Control {
-    let n = controls.len() + 1;
-    let address = match protocol {
-        Speaks::Dmx => {
-            let next = controls.iter().filter_map(|c| match &c.address {
-                Address::Dmx(ch) => ch.iter().max().copied(),
-                _ => None,
-            });
-            Address::Dmx(vec![next.max().unwrap_or(0) + 1])
-        }
-        Speaks::Osc => Address::Osc { path: format!("/control/{n}"), min: 0.0, max: 1.0 },
-        Speaks::Midi => Address::Midi(Midi::Cc((n as u8).min(127))),
-        // Not made by hand (`Speaks::EDITABLE`).
-        Speaks::Hue => Address::Hue(airsplice_fixture::hue::Hue::Brightness),
-    };
-    Control { name: format!("Control {n}"), attribute: Attribute::Other, address, default: 0, ranges: Vec::new(), other: Default::default() }
-}
-
-/// A mode's controls moved to `protocol`, each with an address in it,
-/// keeping their names and what they do.
-fn to_protocol(mode: &mut Mode, protocol: Speaks) {
-    if mode.protocol == protocol {
-        return;
-    }
-    mode.protocol = protocol;
-    let mut done: Vec<Control> = Vec::new();
-    for c in std::mem::take(&mut mode.controls) {
-        let fresh = new_control(protocol, &done);
-        done.push(Control { address: fresh.address, default: 0, ranges: Vec::new(), ..c });
-    }
-    mode.controls = done;
 }
 
 /// A mode as a choice: its name and size.
@@ -349,7 +300,7 @@ impl Console {
         self.commit_editing(cx);
         if let Some(e) = self.editor.as_mut() {
             f(e);
-            e.mode = e.mode.min(e.t.modes.len().saturating_sub(1));
+            e.keep_mode_in_range();
         }
         cx.notify();
     }
@@ -402,107 +353,40 @@ impl Console {
     }
 
     pub(in crate::ui) fn editor_add_mode(&mut self, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            let protocol = e.t.modes.get(e.mode).map_or(Speaks::Dmx, |m| m.protocol);
-            let n = e.t.modes.len() + 1;
-            e.t.modes.push(Mode { name: format!("Mode {n}"), protocol, controls: vec![new_control(protocol, &[])], other: Default::default() });
-            e.mode = e.t.modes.len() - 1;
-            e.open = None;
-        });
+        self.edit(cx, |e| e.add_mode());
     }
 
     pub(in crate::ui) fn editor_remove_mode(&mut self, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if e.t.modes.len() > 1 {
-                e.t.modes.remove(e.mode);
-                e.open = None;
-            }
-        });
+        self.edit(cx, |e| e.remove_mode());
     }
 
     pub(in crate::ui) fn editor_protocol(&mut self, protocol: Speaks, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(m) = e.t.modes.get_mut(e.mode) {
-                to_protocol(m, protocol);
-            }
-        });
+        self.edit(cx, |e| e.set_protocol(protocol));
     }
 
     pub(in crate::ui) fn editor_add_control(&mut self, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(m) = e.t.modes.get_mut(e.mode) {
-                let c = new_control(m.protocol, &m.controls);
-                m.controls.push(c);
-            }
-        });
+        self.edit(cx, |e| e.add_control());
     }
 
     pub(in crate::ui) fn editor_remove_control(&mut self, c: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(m) = e.t.modes.get_mut(e.mode)
-                && c < m.controls.len()
-            {
-                m.controls.remove(c);
-                e.open = None;
-            }
-        });
+        self.edit(cx, |e| e.remove_control(c));
     }
 
     /// A DMX control on one, two or three channels from its first.
     pub(in crate::ui) fn editor_bits(&mut self, c: usize, channels: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) else { return };
-            let Address::Dmx(ch) = &control.address else { return };
-            let first = ch.first().copied().unwrap_or(1);
-            let old = control.steps();
-            control.address = Address::Dmx((first..first + channels as u16).collect());
-            // Defaults and ranges keep their place in the travel.
-            let new = control.steps();
-            let scale = |v: u32| ((v as f64 / old as f64) * new as f64).round() as u32;
-            control.default = scale(control.default);
-            for r in &mut control.ranges {
-                r.from = scale(r.from);
-                r.to = if r.to == old { new } else { scale(r.to + 1).saturating_sub(1).max(r.from) };
-            }
-        });
+        self.edit(cx, |e| e.set_bits(c, channels));
     }
 
     pub(in crate::ui) fn editor_midi_kind(&mut self, c: usize, kind: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) else { return };
-            let n = match control.address {
-                Address::Midi(Midi::Cc(n) | Midi::Note(n)) => n,
-                _ => 0,
-            };
-            control.address = Address::Midi(match kind {
-                0 => Midi::Cc(n),
-                1 => Midi::Note(n),
-                2 => Midi::Program,
-                _ => Midi::Pitch,
-            });
-            control.default = control.default.min(control.steps());
-            control.ranges.clear();
-        });
+        self.edit(cx, |e| e.set_midi_kind(c, kind));
     }
 
     pub(in crate::ui) fn editor_add_range(&mut self, c: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) {
-                let from = control.ranges.last().map_or(0, |r| (r.to + 1).min(control.steps()));
-                control.ranges.push(Range { from, to: control.steps(), label: String::new(), other: Default::default() });
-                e.open = Some(c);
-            }
-        });
+        self.edit(cx, |e| e.add_range(c));
     }
 
     pub(in crate::ui) fn editor_remove_range(&mut self, c: usize, r: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c))
-                && r < control.ranges.len()
-            {
-                control.ranges.remove(r);
-            }
-        });
+        self.edit(cx, |e| e.remove_range(c, r));
     }
 
     pub(in crate::ui) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
@@ -512,150 +396,18 @@ impl Console {
     }
 
     pub(in crate::ui) fn pick_attribute(&mut self, c: usize, a: Attribute, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) {
-                control.attribute = a;
-            }
-        });
+        self.edit(cx, |e| e.set_attribute(c, a));
         self.menu = None;
     }
 
     /// What an editor field holds.
     pub(in crate::ui) fn editor_text(&self, field: EditorField) -> String {
-        let Some(e) = &self.editor else { return String::new() };
-        let mode = e.t.modes.get(e.mode);
-        let control = |c: usize| mode.and_then(|m| m.controls.get(c));
-        match field {
-            EditorField::Manufacturer => e.t.manufacturer.clone(),
-            EditorField::Model => e.t.model.clone(),
-            EditorField::ModeName => mode.map(|m| m.name.clone()).unwrap_or_default(),
-            EditorField::ControlName(c) => control(c).map(|c| c.name.clone()).unwrap_or_default(),
-            EditorField::ControlChannel(c) => control(c)
-                .and_then(|c| match &c.address {
-                    Address::Dmx(ch) => ch.first().map(u16::to_string),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            EditorField::ControlDefault(c) => control(c)
-                .map(|c| match c.address {
-                    // An OSC default is in its own units.
-                    Address::Osc { min, max, .. } => format!("{}", ((min + (max - min) * c.default_level() as f32) * 1000.0).round() / 1000.0),
-                    _ => c.default.to_string(),
-                })
-                .unwrap_or_default(),
-            EditorField::OscPath(c) => control(c)
-                .and_then(|c| match &c.address {
-                    Address::Osc { path, .. } => Some(path.clone()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            EditorField::OscMin(c) | EditorField::OscMax(c) => control(c)
-                .and_then(|c| match c.address {
-                    Address::Osc { min, max, .. } => Some(if matches!(field, EditorField::OscMin(_)) { min } else { max }.to_string()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            EditorField::MidiNumber(c) => control(c)
-                .and_then(|c| match c.address {
-                    Address::Midi(Midi::Cc(n) | Midi::Note(n)) => Some(n.to_string()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            EditorField::RangeFrom(c, r) => control(c).and_then(|c| c.ranges.get(r)).map(|r| r.from.to_string()).unwrap_or_default(),
-            EditorField::RangeTo(c, r) => control(c).and_then(|c| c.ranges.get(r)).map(|r| r.to.to_string()).unwrap_or_default(),
-            EditorField::RangeLabel(c, r) => control(c).and_then(|c| c.ranges.get(r)).map(|r| r.label.clone()).unwrap_or_default(),
-        }
+        self.editor.as_ref().map(|e| e.text(field)).unwrap_or_default()
     }
 
     /// Apply what was typed into an editor field.
     pub(in crate::ui) fn apply_editor_field(&mut self, field: EditorField, text: &str) -> Result<(), String> {
-        let Some(e) = self.editor.as_mut() else { return Ok(()) };
-        let whole = |what: &str, max: u32| -> Result<u32, String> { text.parse::<u32>().ok().filter(|n| *n <= max).ok_or_else(|| format!("{what}: 0 to {max}")) };
-        match field {
-            EditorField::Manufacturer => e.t.manufacturer = text.into(),
-            EditorField::Model => {
-                if text.is_empty() {
-                    return Err("a model name".into());
-                }
-                e.t.model = text.into();
-            }
-            _ => {
-                let Some(mode) = e.t.modes.get_mut(e.mode) else { return Ok(()) };
-                if field == EditorField::ModeName {
-                    if text.is_empty() {
-                        return Err("a mode name".into());
-                    }
-                    mode.name = text.into();
-                    return Ok(());
-                }
-                let c = match field {
-                    EditorField::ControlName(c)
-                    | EditorField::ControlChannel(c)
-                    | EditorField::ControlDefault(c)
-                    | EditorField::OscPath(c)
-                    | EditorField::OscMin(c)
-                    | EditorField::OscMax(c)
-                    | EditorField::MidiNumber(c)
-                    | EditorField::RangeFrom(c, _)
-                    | EditorField::RangeTo(c, _)
-                    | EditorField::RangeLabel(c, _) => c,
-                    _ => return Ok(()),
-                };
-                let Some(control) = mode.controls.get_mut(c) else { return Ok(()) };
-                let steps = control.steps();
-                match field {
-                    EditorField::ControlName(_) => {
-                        if text.is_empty() {
-                            return Err("a control name".into());
-                        }
-                        control.name = text.into();
-                    }
-                    EditorField::ControlChannel(_) => {
-                        let first = text.parse::<u16>().ok().filter(|n| (1..=512).contains(n)).ok_or("channel: 1 to 512")?;
-                        if let Address::Dmx(ch) = &mut control.address {
-                            let n = ch.len().max(1) as u16;
-                            *ch = (first..first + n).collect();
-                        }
-                    }
-                    EditorField::ControlDefault(_) => {
-                        control.default = match control.address {
-                            Address::Osc { min, max, .. } => {
-                                let v: f32 = text.parse().ok().filter(|v: &f32| v.is_finite()).ok_or("a number")?;
-                                if max == min { 0 } else { control.step(((v - min) / (max - min)) as f64) }
-                            }
-                            _ => whole("default", steps)?,
-                        };
-                    }
-                    EditorField::OscPath(_) => {
-                        if let Address::Osc { path, .. } = &mut control.address {
-                            *path = if text.starts_with('/') { text.into() } else { format!("/{text}") };
-                        }
-                    }
-                    EditorField::OscMin(_) | EditorField::OscMax(_) => {
-                        let v: f32 = text.parse().ok().filter(|v: &f32| v.is_finite()).ok_or("a number")?;
-                        if let Address::Osc { min, max, .. } = &mut control.address {
-                            if matches!(field, EditorField::OscMin(_)) { *min = v } else { *max = v }
-                        }
-                    }
-                    EditorField::MidiNumber(_) => {
-                        let n = whole("number", 127)? as u8;
-                        if let Address::Midi(Midi::Cc(x) | Midi::Note(x)) = &mut control.address {
-                            *x = n;
-                        }
-                    }
-                    EditorField::RangeFrom(_, r) | EditorField::RangeTo(_, r) | EditorField::RangeLabel(_, r) => {
-                        let Some(range) = control.ranges.get_mut(r) else { return Ok(()) };
-                        match field {
-                            EditorField::RangeFrom(..) => range.from = whole("from", steps)?,
-                            EditorField::RangeTo(..) => range.to = whole("to", steps)?,
-                            _ => range.label = text.into(),
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
+        self.editor.as_mut().map_or(Ok(()), |e| e.apply(field, text))
     }
 }
 
@@ -664,16 +416,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_controls_and_protocol_changes() {
-        let a = new_control(Speaks::Dmx, &[]);
-        let b = new_control(Speaks::Dmx, &[Control::dmx("A", Attribute::Pan, vec![1, 2])]);
-        assert_eq!((a.address, b.address), (Address::Dmx(vec![1]), Address::Dmx(vec![3])));
-        let mut m = Mode { name: "M".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Dim", Attribute::Intensity, vec![1])], other: Default::default() };
-        to_protocol(&mut m, Speaks::Midi);
-        assert_eq!((m.controls[0].name.as_str(), m.controls[0].attribute), ("Dim", Attribute::Intensity), "keeps its name and what it does");
-        assert_eq!(m.controls[0].address, Address::Midi(Midi::Cc(1)));
-        assert!(m.problem().is_none());
-        assert_eq!(mode_label(&m), "M (MIDI)");
+    fn fixture_types_made_here_are_kept_beside_the_working_show() {
         assert_eq!(fixtures_dir(Some(Path::new("/c/airsplice-lighting/working.airsplice"))), Some(PathBuf::from("/c/airsplice-lighting/fixtures")));
     }
 }

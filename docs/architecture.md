@@ -166,6 +166,7 @@ editor, menus, the drag) and these models, and coordinates between them:
 | `stage` | what was on stage, kept in `stage.json` beside the working show a second at most after it changes and on quitting, and whether it is brought back at launch |
 | `hue` | the Philips Hue bridges paired (kept in `hue.json`, beside the working show, with how each is connected to), their lights and entertainment areas, and pairing |
 | `selection` | how a click changes which channels are selected; the color mode |
+| `type_editor` | the fixture type being made or changed and every edit to it: modes, controls, channels and widths, MIDI kinds, ranges, and the typed fields, checked |
 
 **Kept files, `kept`.** What the console keeps for itself beside the
 working show is read and written through `airsplice_file::store::Store`
@@ -191,10 +192,9 @@ listing the folder skips set-aside names. They are written on the
 The models need no window: their tests are plain unit tests. Turning
 input into calls on the desk and the models is `impl Console`, one module
 per area: `playback`, `blind`, `programmer`, `drag`, `cues`, `typing`,
-`patch`, `hue` and `files`. Still there and not on the desk: the type
-editor's own edits (modes, controls, ranges), the add form, Hue pairing,
-remote settings, and opening and saving files, which need the window's
-prompts or executor.
+`patch`, `hue` and `files`. Still there and not on the desk: the add
+form, Hue pairing, remote settings, and opening and saving files, which
+need the window's prompts or executor.
 
 `Desk` itself knows nothing of GPUI; the console wraps it in an
 `Entity<Desk>` and observes it. A change goes through `desk.as_mut(cx)`,
