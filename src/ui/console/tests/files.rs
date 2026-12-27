@@ -18,6 +18,8 @@ fn the_working_show_is_kept_between_launches(cx: &mut gpui::TestAppContext) {
         c.start_editing(Field::CueLabel, cx);
     });
     cx.simulate_keystrokes("backspace x enter");
+    // Written on a thread of its own: wait for it before reading the file.
+    view.read_with(cx, |c, _| c.doc.flush());
     let (_, kept) = Document::open(Some(store.clone()));
     assert_eq!(kept.cues[0].label, "Warm opex");
     // Replacing a show with something in it asks first.
