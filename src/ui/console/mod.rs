@@ -273,7 +273,8 @@ impl Console {
         console.refresh_ports(cx);
         console.output.set_hue_bridges(&console.bridges.paired);
         console.load_show(show);
-        console.notice = console.doc.problem.take().map(|p| (p, true));
+        let problem = console.doc.problem.take();
+        console.report(problem);
         if let Some(stage) = stage {
             console.playing(|c| c.engine = Engine::restore(&c.show, stage));
         }
@@ -388,6 +389,16 @@ impl Console {
         if self.show.cues.iter().any(|c| c.number == number) {
             self.notice = crate::playback::fire(&self.show, &self.output, number);
         }
+    }
+
+    /// Say that a file kept from last time was set aside, after any other
+    /// that was: each is a file the operator may want back.
+    pub fn report(&mut self, problem: Option<String>) {
+        let Some(problem) = problem else { return };
+        self.notice = Some(match self.notice.take() {
+            Some((before, true)) => (format!("{before}; {problem}"), true),
+            _ => (problem, true),
+        });
     }
 
     pub(super) fn set_notice(&mut self, text: impl Into<String>, error: bool) {
