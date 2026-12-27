@@ -79,6 +79,7 @@ fn a_show_names_its_lights_and_not_the_bridges_key(cx: &mut gpui::TestAppContext
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("at:\n      hue:\n        bridge: b1\n        light: c\n") && text.contains("hue: brightness"), "{text}");
     assert_eq!(Show::load(&path).unwrap(), view.read_with(cx, |c, _| c.show.clone()));
+    view.read_with(cx, |c, _| c.doc.flush());
     let working = std::fs::read_to_string(dir.join("working.json")).unwrap();
     assert!(!text.contains("secret") && !working.contains("secret"));
     // Forgotten, its light stays patched.
