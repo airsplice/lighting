@@ -20,7 +20,7 @@ pub mod usb;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,11 @@ pub fn sacn_source(cid: [u8; 16]) -> airsplice_dmx::SacnSource<'static> {
 
 /// How often DMX is sent: under Art-Net's limit of 44 a second.
 pub const DMX_INTERVAL: Duration = Duration::from_millis(25);
+
+/// How long the DMX thread may go without sending before it is said to be
+/// stuck: forty intervals, well before receivers give up on the source
+/// (sACN's is 2.5 s), and long past any send that is merely slow.
+const STALLED: Duration = Duration::from_secs(1);
 
 /// What the DMX thread sends.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -207,6 +212,13 @@ pub struct Wire {
     /// was stopped.
     dmx_dead: AtomicBool,
     beside_dead: AtomicBool,
+    /// When the DMX thread last went round its loop, in milliseconds from
+    /// `started`, and how long it may go without before it is stuck: a
+    /// thread that is alive but held up (a driver that waits, a send the
+    /// system will not finish) sends nothing, and is not dead.
+    started: Instant,
+    beat: AtomicU64,
+    stalled_after: AtomicU64,
     socket: Option<UdpSocket>,
     /// This console's sACN component id.
     cid: [u8; 16],
@@ -250,6 +262,7 @@ impl Output {
             let _ = s.set_broadcast(true);
         }
         let wire = Arc::new(Wire { socket, cid, midi: Mutex::new(midi::open()), beside: true, ..Wire::bare() });
+        wire.beat();
         let theirs = wire.clone();
         // With no socket too: a USB interface is still given its levels.
         let thread = std::thread::Builder::new().name("dmx-out".into()).spawn(move || {
@@ -284,6 +297,9 @@ impl Wire {
             stop: AtomicBool::new(false),
             dmx_dead: AtomicBool::new(false),
             beside_dead: AtomicBool::new(false),
+            started: Instant::now(),
+            beat: AtomicU64::new(0),
+            stalled_after: AtomicU64::new(STALLED.as_millis() as u64),
             socket: None,
             cid: [0; 16],
             midi: Mutex::new(Err("off".into())),
@@ -564,11 +580,30 @@ impl Wire {
         held(&self.shared).frame.clone()
     }
 
+    /// The DMX thread is going round its loop: it is not stuck.
+    fn beat(&self) {
+        self.beat.store(self.started.elapsed().as_millis() as u64, Ordering::Release);
+    }
+
+    /// How long the DMX thread has gone without sending, when that is long
+    /// enough to say it is stuck.
+    fn stalled(&self) -> Option<Duration> {
+        // Without threads (a test's output) there is nothing to be stuck.
+        if !self.beside {
+            return None;
+        }
+        let quiet = Duration::from_millis((self.started.elapsed().as_millis() as u64).saturating_sub(self.beat.load(Ordering::Acquire)));
+        (quiet >= Duration::from_millis(self.stalled_after.load(Ordering::Relaxed))).then_some(quiet)
+    }
+
     /// Why DMX is not going out, if it is not.
     pub fn dmx_error(&self) -> Option<String> {
         // Before anything else: the last error stored is not the news.
         if self.dmx_dead.load(Ordering::Acquire) {
             return Some("the DMX output stopped: nothing is being sent, save and restart".into());
+        }
+        if let Some(quiet) = self.stalled() {
+            return Some(format!("the DMX output is stuck: nothing sent for {:.0} s, save and restart if it does not recover", quiet.as_secs_f64().floor()));
         }
         if let Some((_, iface)) = held(&self.usb).as_ref() {
             return iface.problem();
@@ -726,6 +761,7 @@ fn run(wire: &Wire) {
     // When the next send is due: every `DMX_INTERVAL` whatever a send takes.
     let mut due = Instant::now();
     while !wire.stop.load(Ordering::Relaxed) {
+        wire.beat();
         // Networks come and go (Wi-Fi, a cable plugged in).
         if looked.elapsed() > Duration::from_secs(2) {
             broadcasts = broadcast_addresses();
@@ -859,6 +895,32 @@ mod tests {
         assert!(output.dmx_error().is_some_and(|e| e.contains("stopped")), "{:?}", output.dmx_error());
         // Stopping what is left of it does not panic on the poisoned lock.
         drop(output);
+    }
+
+    #[test]
+    fn a_stuck_dmx_thread_is_said_so_and_then_that_it_recovered() {
+        let output = Output::start();
+        output.stalled_after.store(150, Ordering::Relaxed);
+        let (release, held_up) = std::sync::mpsc::channel::<()>();
+        // A driver that holds the thread up once, as a send the system
+        // will not finish would: alive, and sending nothing.
+        let mut once = Some(held_up);
+        output.drive(move |_| {
+            if let Some(held_up) = once.take() {
+                let _ = held_up.recv_timeout(Duration::from_secs(5));
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(output.dmx_error().is_some_and(|e| e.contains("stuck")), "{:?}", output.dmx_error());
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(output.dmx_error(), None, "going round again, it is no longer stuck");
     }
 
     #[test]

@@ -187,6 +187,10 @@ pub struct Console {
     pub(super) live: LiveGrid,
     /// Playback was moving at the last tick, so the view is redrawn.
     was_busy: bool,
+    /// Why DMX was not going out at the last tick, so the status bar is
+    /// redrawn when that changes (the DMX thread died, was stuck, or
+    /// recovered) with nothing else moving.
+    dmx_error: Option<String>,
     _ticker: Task<()>,
 }
 
@@ -267,6 +271,7 @@ impl Console {
             notice: None,
             live: LiveGrid::default(),
             was_busy: false,
+            dmx_error: None,
             _ticker: ticker,
         };
         let dirty = console.doc.dirty;
@@ -385,7 +390,10 @@ impl Console {
         if arrived {
             self.add.found = self.library.search(&self.add.query);
         }
-        if arrived || self.tick_hue() || std::mem::take(&mut self.news) || busy || self.was_busy {
+        let dmx_error = self.output.dmx_error();
+        let dmx_changed = dmx_error != self.dmx_error;
+        self.dmx_error = dmx_error;
+        if arrived || dmx_changed || self.tick_hue() || std::mem::take(&mut self.news) || busy || self.was_busy {
             cx.notify();
         }
         self.was_busy = busy;

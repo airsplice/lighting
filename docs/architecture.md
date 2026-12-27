@@ -62,7 +62,10 @@ cannot carry is reported and the others are still sent.
 If `dmx-out` or `dmx-beside` ends before the output is stopped (it
 panicked), the status bar says so (`Wire::dmx_error`, `fixture_problems`)
 in place of the last status it stored; the locks they shared stay usable,
-so the window and quitting carry on.
+so the window and quitting carry on. `dmx-out` also marks each time round
+its loop; if it goes a second without (alive but held up, so nothing is
+sent), the status bar says it is stuck until it goes round again. The
+window redraws when that status changes, with nothing else moving.
 
 OSC and MIDI Show Control are sent when a cue goes, always from the thread
 beside the DMX thread (`Playback::trigger` for GO from a key or a button,
