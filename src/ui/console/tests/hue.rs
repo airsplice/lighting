@@ -132,3 +132,19 @@ fn how_a_bridge_is_connected_to_is_chosen_in_the_settings_and_kept_with_its_key(
     assert_eq!(view.read_with(cx, |c, _| c.bridges.paired[0].area.clone()), None);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn pairing_says_a_bad_address_and_pairs_with_the_bridge_at_a_good_one(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    view.update(cx, |c, cx| {
+        c.bridges.host = "not an address".into();
+        c.pair_hue(cx);
+        assert!(c.bridges.status.as_ref().is_some_and(|s| s.1), "said why");
+        // The stand-in devices pair at once with the bridge at the host typed.
+        c.bridges.host = "127.0.0.1".into();
+        c.pair_hue(cx);
+        c.tick(cx);
+        assert_eq!(c.bridges.paired.iter().map(|b| b.host.as_str()).collect::<Vec<_>>(), ["127.0.0.1"]);
+        assert_eq!(c.bridges.status, Some(("Paired with Stand-in bridge".into(), false)));
+    });
+}

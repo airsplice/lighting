@@ -695,6 +695,12 @@ impl Pairing {
         Ok(Pairing { progress, stop })
     }
 
+    /// Pairing that has already finished with `bridge`: a stand-in's
+    /// (`devices::StandIns`).
+    pub fn done(bridge: Bridge) -> Self {
+        Pairing { progress: Arc::new(Mutex::new(Progress::Done(bridge))), stop: Arc::new(AtomicBool::new(false)) }
+    }
+
     pub fn progress(&self) -> Progress {
         self.progress.lock().unwrap().clone()
     }

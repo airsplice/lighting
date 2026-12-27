@@ -123,6 +123,7 @@ looks.
 | Module | Holds |
 |---|---|
 | `mod.rs` | `Output`: the DMX thread, destinations (broadcast, multicast, one host), the USB interface, OSC and MIDI fixtures, cues' OSC and MSC |
+| `devices` | what opens the devices beside the network, handed to `Wire`: `Real` opens USB interfaces, MIDI outputs, the MIDI source and Hue bridges, lists serial ports and MIDI outputs, and pairs; `StandIns` (a manual output's) opens nothing, keeps the MIDI it is given (`Wire::take_midi`), and pairs at once with a bridge at the host typed |
 | `hue` | Philips Hue bridges: HTTPS with the bridge's own certificate pinned, pairing, and a thread for each bridge; `hue::stream`, streaming to an entertainment area; `hue::dtls`, the encrypted connection a stream goes over (DTLS 1.2 with a pre-shared key, the client's side only) |
 | `midi` | Lighting's names for MIDI: the virtual source for MSC (macOS only) and MIDI outputs by name for MIDI fixtures, both from airsplice-midi |
 | `serial` | serial ports, at any speed, with break: termios (custom speeds through `IOSSIOSPEED` or `termios2`), Win32 |
@@ -205,10 +206,13 @@ every 40th of a second. Reads go through `desk.read(cx)`; a view borrows
 the desk once at its top. The view helpers take a shared `&Context`, so
 that borrow can be held while they make listeners.
 
-A manual output (`Output::manual`, tests) opens no USB interface, MIDI
-output or Hue bridge: `Wire` asks whether it opens devices before it
-does. A cleaner seam, a set of device openers handed to `Wire` with
-stand-ins for tests, has not been made.
+The output opens its devices (a USB interface, MIDI outputs and the MIDI
+source, Hue bridges) through the `output::devices::Devices` it was made
+with, and the console lists serial ports and MIDI outputs and pairs with
+a bridge through it too. `Output::start` has the real ones; a manual
+output (`Output::manual`, tests) has stand-ins that open nothing and keep
+the MIDI bytes that would have gone out, so the same code runs in tests
+with no hardware, as it does for the network.
 
 **Views, `ui/view/`.** One module per region of the window, each rendering
 from the console's state and sending what the user does back to it:
@@ -226,7 +230,7 @@ saturation and brightness; hex; RGB to RGBW) is this app's own.
 | Where | What |
 |---|---|
 | beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models |
-| `src/desk/` | GO, fades, follows, cues' OSC and MSC, Record, blind, the programmer's colors and retyping a patched fixture, driven on a desk with a manual output at chosen times and checked on the show and on the Art-Net, sACN and OSC bytes it would send |
+| `src/desk/` | GO, fades, follows, cues' OSC and MSC, Record, blind, the programmer's colors and retyping a patched fixture, driven on a desk with a manual output at chosen times and checked on the show and on the Art-Net, sACN, OSC and MIDI Show Control bytes it would send |
 | `src/remote.rs` | OSC addresses and their commands, malformed packets, and the listener on a port of its own |
 | airsplice-common's `crates/remote/`, `crates/midi/` | OSC and MSC written and read; MIDI outputs |
 | `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area, on a manual output: DMX levels are read from the Art-Net packets it would send |

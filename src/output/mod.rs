@@ -11,8 +11,11 @@
 //! look a host name up or wait on a MIDI port, go out from a thread beside
 //! it (`Wire::set_values`, `Wire::later`). A USB interface has a thread of
 //! its own (`usb`), and so does each Hue bridge (`hue`).
+//! Those devices, and MIDI, are opened through the `devices::Devices` the
+//! output was made with: the real ones, or a manual output's stand-ins.
 
 pub mod cid;
+pub mod devices;
 pub mod hue;
 pub mod midi;
 pub mod serial;
@@ -27,6 +30,8 @@ use std::time::{Duration, Instant};
 use airsplice_remote::{msc, osc};
 
 use crate::show::{OutputSettings, Protocol};
+
+use devices::{Devices, HueOut, MidiOut, UsbOut};
 
 /// Who a console with component id `cid` says it is in the sACN packets it
 /// sends: that id (see `cid`), its name and sACN's default priority.
@@ -151,10 +156,16 @@ struct Fixtures {
     osc: HashMap<(String, u16, String), (f32, Instant)>,
     resend: Duration,
     midi: HashMap<MidiKey, Vec<u8>>,
-    ports: HashMap<String, Result<airsplice_midi::Output, (String, Instant)>>,
+    ports: HashMap<String, Result<Box<dyn MidiOut>, Failed>>,
     /// Why an OSC destination or MIDI output is not being reached, by name.
     problems: BTreeMap<String, String>,
 }
+
+/// Why a MIDI output could not be opened or sent to, and when.
+type Failed = (String, Instant);
+
+/// A USB interface's kind and port, and the interface.
+type UsbOpen = ((usb::Kind, String), Box<dyn UsbOut>);
 
 /// A MIDI output, a message's status and its first data byte: what a
 /// later message replaces.
@@ -266,14 +277,14 @@ pub struct Wire {
     sender: Mutex<Sender>,
     /// This console's sACN component id.
     cid: [u8; 16],
-    midi: Mutex<Result<airsplice_midi::VirtualSource, String>>,
+    midi: Mutex<Result<Box<dyn MidiOut>, String>>,
     /// The USB interface sending, and which it is.
-    usb: Mutex<Option<((usb::Kind, String), usb::Interface)>>,
+    usb: Mutex<Option<UsbOpen>>,
     fixtures: Mutex<Fixtures>,
     names: Mutex<Names>,
     /// The Philips Hue bridges paired, and whether their lights or problems
     /// have changed since last asked.
-    hue: Mutex<Vec<hue::Link>>,
+    hue: Mutex<Vec<Box<dyn HueOut>>>,
     hue_changed: Arc<AtomicBool>,
     driver: Mutex<Option<Driver>>,
     side: Mutex<Side>,
@@ -281,9 +292,9 @@ pub struct Wire {
     /// There is a thread beside the DMX thread; without, what would be
     /// its work is done at once by whoever asks.
     beside: bool,
-    /// Opens USB interfaces, MIDI outputs and Hue bridges: not a manual
-    /// output's, which has only the network, kept.
-    devices: bool,
+    /// What opens USB interfaces, MIDI outputs and Hue bridges: the real
+    /// ones, or a manual output's stand-ins.
+    devices: Box<dyn Devices>,
 }
 
 impl std::ops::Deref for Output {
@@ -307,7 +318,8 @@ impl Output {
             let _ = s.set_broadcast(true);
         }
         let net = socket.map_or(Net::None, Net::Udp);
-        let wire = Arc::new(Wire { net, cid, midi: Mutex::new(midi::open()), beside: true, ..Wire::bare() });
+        let devices: Box<dyn Devices> = Box::new(devices::Real);
+        let wire = Arc::new(Wire { net, cid, midi: Mutex::new(devices.midi_source()), devices, beside: true, ..Wire::bare() });
         wire.beat();
         let theirs = wire.clone();
         // With no socket too: a USB interface is still given its levels.
@@ -328,12 +340,15 @@ impl Output {
         Output { wire, thread: Some(thread), beside: vec![values, jobs] }
     }
 
-    /// Output with no threads and no devices, for tests: what it would put
-    /// on the network is kept (`take_sent`) instead of sent, DMX whenever
-    /// `send_now` is called, as the DMX thread would at each interval.
-    /// Host names are never looked up: a name is not found.
+    /// Output with no threads, for tests: what it would put on the network
+    /// is kept (`take_sent`) instead of sent, DMX whenever `send_now` is
+    /// called, as the DMX thread would at each interval. Its devices are
+    /// stand-ins (`devices::StandIns`): MIDI is kept (`take_midi`), and no
+    /// interface, port or bridge is opened. Host names are never looked
+    /// up: a name is not found.
     pub fn manual() -> Self {
-        let wire = Wire { net: Net::Kept(Mutex::default()), devices: false, ..Wire::bare() };
+        let devices: Box<dyn Devices> = Box::new(devices::StandIns::default());
+        let wire = Wire { net: Net::Kept(Mutex::default()), midi: Mutex::new(devices.midi_source()), devices, ..Wire::bare() };
         held(&wire.names).lookup = |_| None;
         Output { wire: Arc::new(wire), thread: None, beside: Vec::new() }
     }
@@ -369,7 +384,7 @@ impl Wire {
             side: Mutex::default(),
             side_wake: Condvar::new(),
             beside: false,
-            devices: true,
+            devices: Box::new(devices::StandIns::default()),
         }
     }
 
@@ -410,10 +425,25 @@ impl Wire {
         }
     }
 
-    /// Opens USB interfaces, MIDI outputs and Hue bridges (not a manual
-    /// output, a test's).
-    pub fn opens_devices(&self) -> bool {
-        self.devices
+    /// The serial ports there are to choose for a USB interface.
+    pub fn serial_ports(&self) -> Vec<serial::PortInfo> {
+        self.devices.serial_ports()
+    }
+
+    /// The MIDI outputs there are to choose for MIDI fixtures.
+    pub fn midi_outputs(&self) -> Vec<String> {
+        self.devices.midi_outputs()
+    }
+
+    /// Pair with the Hue bridge at `host`.
+    pub fn pair_hue(&self, host: &str) -> Result<hue::Pairing, String> {
+        self.devices.pair_hue(host)
+    }
+
+    /// The MIDI messages a manual output's stand-ins were given since last
+    /// asked, in order, each with the output's name.
+    pub fn take_midi(&self) -> Vec<(String, Vec<u8>)> {
+        self.devices.take_midi()
     }
 
     /// Send DMX now, as the DMX thread does at each interval: for a manual
@@ -439,9 +469,7 @@ impl Wire {
 
     /// The levels to send from now on.
     pub fn set_frame(&self, frame: Frame) {
-        if self.devices {
-            self.drive_usb(&frame);
-        }
+        self.drive_usb(&frame);
         held(&self.shared).frame = frame;
     }
 
@@ -455,7 +483,7 @@ impl Wire {
             _ => None,
         };
         if usb.as_ref().map(|(k, _)| k) != want.as_ref() {
-            let old = std::mem::replace(&mut *usb, want.map(|(kind, port)| ((kind, port.clone()), usb::Interface::start(kind, &port))));
+            let old = std::mem::replace(&mut *usb, want.map(|(kind, port)| ((kind, port.clone()), self.devices.usb(kind, &port))));
             // Dropping an interface waits for its thread to let go of the
             // port: not here, on the DMX thread, which has time to keep.
             if let Some(old) = old {
@@ -502,8 +530,6 @@ impl Wire {
 
     /// Send OSC and MIDI fixtures' values that changed since last time.
     pub fn send_fixtures(&self, osc: &[(String, u16, String, f32)], midi: &[(String, Vec<u8>)]) {
-        // A manual output has no MIDI outputs to open: only OSC is kept.
-        let midi = if self.devices { midi } else { &[] };
         let mut f = held(&self.fixtures);
         let mut problems = BTreeMap::new();
         let mut resent = 0;
@@ -538,7 +564,7 @@ impl Wire {
         for port in midi.iter().map(|(p, _)| p).collect::<std::collections::BTreeSet<_>>() {
             let retry = matches!(f.ports.get(port), Some(Err((_, at))) if at.elapsed() >= RETRY);
             if retry || !f.ports.contains_key(port) {
-                let opened = midi::open_output(port).map_err(|e| (e, Instant::now()));
+                let opened = self.devices.midi_output(port).map_err(|e| (e, Instant::now()));
                 if opened.is_ok() {
                     f.forget_port(port);
                 }
@@ -587,16 +613,13 @@ impl Wire {
     /// The Hue bridges to send to. Those already connected stay so, and
     /// are told which of their entertainment areas to stream to.
     pub fn set_hue_bridges(&self, bridges: &[hue::Bridge]) {
-        if !self.devices {
-            return;
-        }
-        let same = |l: &hue::Link, b: &hue::Bridge| hue::Bridge { area: None, ..l.bridge().clone() } == hue::Bridge { area: None, ..b.clone() };
+        let same = |l: &dyn HueOut, b: &hue::Bridge| hue::Bridge { area: None, ..l.bridge().clone() } == hue::Bridge { area: None, ..b.clone() };
         let mut hue = held(&self.hue);
-        hue.retain(|l| bridges.iter().any(|b| same(l, b)));
+        hue.retain(|l| bridges.iter().any(|b| same(&**l, b)));
         for b in bridges {
-            match hue.iter().find(|l| same(l, b)) {
+            match hue.iter().find(|l| same(&***l, b)) {
                 Some(l) => l.set_area(b.area.clone()),
-                None => hue.push(hue::Link::start(b.clone(), self.hue_changed.clone())),
+                None => hue.push(self.devices.hue(b.clone(), self.hue_changed.clone())),
             }
         }
         self.hue_changed.store(true, Ordering::Relaxed);
@@ -606,7 +629,7 @@ impl Wire {
     pub fn send_hue(&self, states: &[(String, String, airsplice_fixture::hue::State)]) {
         let hue = held(&self.hue);
         // After `send_fixtures`, which starts the problems afresh.
-        if self.devices && states.iter().any(|(b, ..)| !hue.iter().any(|l| l.bridge().id == *b)) {
+        if states.iter().any(|(b, ..)| !hue.iter().any(|l| l.bridge().id == *b)) {
             held(&self.fixtures).problems.insert("Hue".into(), "a patched light's bridge is not paired with this computer".into());
         }
         for link in hue.iter() {
@@ -616,7 +639,7 @@ impl Wire {
 
     /// Look for the bridges' lights again.
     pub fn look_for_hue_lights(&self) {
-        held(&self.hue).iter().for_each(hue::Link::look);
+        held(&self.hue).iter().for_each(|l| l.look());
     }
 
     /// The lights on each bridge, by its id.
@@ -636,7 +659,7 @@ impl Wire {
 
     /// Why a bridge, or a light on it, is not reached.
     pub fn hue_problem(&self, bridge: &str) -> Option<String> {
-        held(&self.hue).iter().find(|l| l.bridge().id == bridge).and_then(hue::Link::problem)
+        held(&self.hue).iter().find(|l| l.bridge().id == bridge).and_then(|l| l.problem())
     }
 
     /// Whether the bridges' lights or problems changed since last asked.
@@ -688,7 +711,7 @@ impl Wire {
             return iface.problem();
         }
         let frame_usb = held(&self.shared).frame.protocol.is_some_and(Protocol::is_usb);
-        if frame_usb && self.devices {
+        if frame_usb {
             return Some("choose the interface's port in the settings".into());
         }
         if self.net.is_none() {
@@ -1375,5 +1398,22 @@ mod tests {
         // A name that does not resolve is an error, said once.
         let nowhere = OutputSettings { osc_host: "nowhere.invalid".into(), ..settings };
         assert!(output.send_osc(&nowhere, "/a; /b").unwrap_err().contains("nowhere.invalid not found"));
+    }
+
+    #[test]
+    fn a_manual_outputs_stand_ins_keep_midi_and_open_a_usb_interface_without_hardware() {
+        let output = Output::manual();
+        output.send_fixtures(&[], &[("Synth".into(), vec![0xb0, 7, 100])]);
+        assert_eq!(output.take_midi(), [("Synth".to_string(), vec![0xb0, 7, 100])]);
+        // The same value again: nothing sent.
+        output.send_fixtures(&[], &[("Synth".into(), vec![0xb0, 7, 100])]);
+        assert!(output.take_midi().is_empty());
+        assert!(output.fixture_problems().is_empty());
+        let usb = |port: &str| Frame { protocol: Some(Protocol::UsbPro), usb_port: port.into(), usb_universe: 1, ..Frame::default() };
+        output.set_frame(usb(""));
+        assert_eq!(output.dmx_error().as_deref(), Some("choose the interface's port in the settings"));
+        output.set_frame(usb("/dev/no-such-port"));
+        assert_eq!(output.dmx_error(), None, "a stand-in opens any port");
+        assert!(output.serial_ports().is_empty() && output.midi_outputs().is_empty());
     }
 }

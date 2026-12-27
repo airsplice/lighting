@@ -484,16 +484,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_follow_sends_its_cues_msc_and_says_what_went_wrong() {
+    fn a_follow_sends_its_cues_msc_from_the_midi_source_and_says_so() {
         let mut show = Show::demo();
         show.cues[0].follow = Some(1.0);
         show.cues[1].osc.clear();
         show.cues[1].msc = "GO 2".into();
+        show.output.msc_device = 5;
         let mut desk = desk(show);
         desk.go();
+        desk.output.take_midi();
         at(&mut desk, 1.0);
         assert_eq!(desk.engine.active(), Some(CueNumber::whole(2)));
-        assert!(desk.notice.as_ref().is_some_and(|n| n.1 && n.0.starts_with("Cue 2:")), "MSC was attempted: {:?}", desk.notice);
+        // Universal real time, device 5, MSC, the lighting format, GO, cue 2.
+        let format = desk.show.output.msc_format.byte();
+        assert_eq!(desk.output.take_midi(), [(crate::output::midi::PORT_NAME.to_string(), vec![0xf0, 0x7f, 5, 0x02, format, 0x01, b'2', 0xf7])]);
+        assert_eq!(desk.notice, Some(("Cue 2 sent MSC GO 2".into(), false)));
     }
 
     #[test]

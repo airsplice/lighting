@@ -241,11 +241,10 @@ impl Console {
     /// Look for serial ports, MIDI outputs and Hue lights again (an
     /// interface plugged in, a light added to the bridge).
     pub(in crate::ui) fn refresh_ports(&mut self, cx: &mut Context<Self>) {
-        if self.desk.read(cx).output.opens_devices() {
-            self.serial_ports = crate::output::serial::ports();
-            self.midi_ports = crate::output::midi::outputs();
-            self.desk.read(cx).output.look_for_hue_lights();
-        }
+        let output = &self.desk.read(cx).output;
+        self.serial_ports = output.serial_ports();
+        self.midi_ports = output.midi_outputs();
+        output.look_for_hue_lights();
         cx.notify();
     }
 
