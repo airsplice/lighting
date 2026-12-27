@@ -103,6 +103,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_norway",
+ "socket2",
  "usvg",
  "windows-sys 0.61.2",
  "winresource",

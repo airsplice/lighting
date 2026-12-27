@@ -44,6 +44,7 @@ impl Console {
             Field::AddUniverse => self.add.universe.to_string(),
             Field::AddAddress => self.add.address.to_string(),
             Field::DmxHost => self.show.output.dmx_host.clone(),
+            Field::DmxInterface => self.show.output.dmx_interface.clone(),
             Field::OscHost => self.show.output.osc_host.clone(),
             Field::OscPort => self.show.output.osc_port.to_string(),
             Field::MscDevice => self.show.output.msc_device.to_string(),
@@ -248,6 +249,9 @@ impl Console {
                 }
                 self.show.output.dmx_host = text.into();
             }
+            // Any name: an interface not plugged in now may be at the show,
+            // and the status bar says when it is not there.
+            Field::DmxInterface => self.show.output.dmx_interface = text.into(),
             Field::OscHost => {
                 if text.is_empty() {
                     return Err("an OSC host, such as 127.0.0.1".into());

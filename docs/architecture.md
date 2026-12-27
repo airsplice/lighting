@@ -55,7 +55,11 @@ Rules that hold the layers apart:
 sACN is sent as source `output::cid` (a UUID made once and kept in `sacn.json`
 beside the working show, not in the show). When a universe leaves the
 patch, or the protocol or host changes, its sACN stream is terminated:
-three packets, each with its own sequence number. Art-Net universes go to
+three packets, each with its own sequence number. Broadcast and multicast
+go out of the network interface the show names (`dmx_interface`: Art-Net
+to that interface's broadcast address only, sACN with `IP_MULTICAST_IF`
+set to it); with none named, Art-Net goes to every network and sACN where
+the system routes multicast. An interface that is not there is reported. Art-Net universes go to
 32768 and sACN's to 63999 (`Protocol::max_universe`); a universe a protocol
 cannot carry is reported and the others are still sent.
 

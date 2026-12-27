@@ -12,7 +12,11 @@ impl Console {
             None if out.protocol.is_usb() => (format!("{}, universe {}", out.protocol.label(), out.usb_universe), false),
             None => {
                 let to = if out.dmx_host.trim().is_empty() {
-                    if out.protocol == Protocol::ArtNet { "broadcast".to_string() } else { "multicast".to_string() }
+                    let how = if out.protocol == Protocol::ArtNet { "broadcast" } else { "multicast" };
+                    match out.dmx_interface.trim() {
+                        "" => how.to_string(),
+                        from => format!("{how} from {from}"),
+                    }
                 } else {
                     out.dmx_host.trim().to_string()
                 };

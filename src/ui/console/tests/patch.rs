@@ -45,7 +45,7 @@ fn settings_choose_where_the_output_goes(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings").is_some());
     // A tab at a time, picked on the left; it opens on DMX.
-    assert!(cx.debug_bounds("field-DmxHost").is_some());
+    assert!(cx.debug_bounds("field-DmxHost").is_some() && cx.debug_bounds("field-DmxInterface").is_some());
     assert_eq!(view.read_with(cx, |c, _| c.settings_tab), SettingsTab::Dmx);
     click(cx, "settings-tab-show-control", Modifiers::none());
     assert!(cx.debug_bounds("field-OscHost").is_some());
@@ -63,6 +63,10 @@ fn settings_choose_where_the_output_goes(cx: &mut gpui::TestAppContext) {
     view.update(cx, |c, cx| c.start_editing(Field::DmxHost, cx));
     cx.simulate_keystrokes("1 0 . 0 . 0 . 9 enter");
     assert_eq!(view.read_with(cx, |c, _| c.output.frame().host), "10.0.0.9");
+    // The interface broadcast and multicast go out of, kept in the show.
+    view.update(cx, |c, cx| c.start_editing(Field::DmxInterface, cx));
+    cx.simulate_keystrokes("e n 1 enter");
+    assert_eq!(view.read_with(cx, |c, _| (c.output.frame().interface, c.show.output.dmx_interface.clone())), ("en1".into(), "en1".into()));
     view.update(cx, |c, cx| c.start_editing(Field::MscDevice, cx));
     cx.simulate_keystrokes("backspace backspace backspace 1 1 5 enter");
     assert_eq!(view.read_with(cx, |c, _| c.show.output.msc_device), 127, "115 is a group, not a device");

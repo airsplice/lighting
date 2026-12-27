@@ -239,7 +239,7 @@ pub fn fire(show: &Show, wire: &Wire, number: CueNumber) -> Notice {
 /// fixture's messages, and each Hue light's state.
 fn send(show: &Show, wire: &Wire, out: Rendered) {
     let o = &show.output;
-    wire.set_frame(Frame { universes: out.universes, protocol: Some(o.protocol), host: o.dmx_host.clone(), usb_port: o.usb_port.clone(), usb_universe: o.usb_universe });
+    wire.set_frame(Frame { universes: out.universes, protocol: Some(o.protocol), host: o.dmx_host.clone(), interface: o.dmx_interface.clone(), usb_port: o.usb_port.clone(), usb_universe: o.usb_universe });
     wire.set_values(out.osc, out.midi, out.hue);
 }
 

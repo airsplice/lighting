@@ -127,6 +127,8 @@ impl Console {
                         })
                         .into_any_element(),
                     );
+                    rows.push(row("Network", self.field_el(Field::DmxInterface, "every network", cx).into_any_element()).into_any_element());
+                    rows.push(note("With Send to empty: the network interface to send from, by name (such as en0) or address. Empty sends Art-Net on every network, and sACN where the computer routes multicast.".into()).into_any_element());
                 }
                 rows.extend(self.output.dmx_error().map(|e| note(e).text_color(Theme::warning()).into_any_element()));
                 vec![section("Output", rows)]

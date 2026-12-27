@@ -50,6 +50,10 @@ pub struct Frame {
     pub protocol: Option<Protocol>,
     /// Empty: broadcast (Art-Net) or multicast (sACN).
     pub host: String,
+    /// The network interface broadcast and multicast go out of, by name or
+    /// IPv4 address; empty for every network (broadcast) or the system's
+    /// choice (multicast).
+    pub interface: String,
     /// For a USB interface: its serial port, and the universe it sends.
     pub usb_port: String,
     pub usb_universe: u16,
@@ -662,26 +666,64 @@ impl Drop for Output {
     }
 }
 
-/// Each network's broadcast address, as desks broadcast Art-Net: the
-/// all-ones address 255.255.255.255 is not delivered back to this
-/// computer on macOS, so a receiver here (airsplice-player) would miss it.
-/// Loopback when there is no network.
-pub fn broadcast_addresses() -> Vec<Ipv4Addr> {
-    let mut out: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+/// A network interface with an IPv4 address.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Interface {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub broadcast: Option<Ipv4Addr>,
+    pub loopback: bool,
+}
+
+/// This computer's network interfaces with IPv4 addresses.
+pub fn interfaces() -> Vec<Interface> {
+    if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| !i.is_loopback())
-        .filter_map(|i| match i.addr {
-            if_addrs::IfAddr::V4(v4) => v4.broadcast,
+        .filter_map(|i| match &i.addr {
+            if_addrs::IfAddr::V4(v4) => Some(Interface { name: i.name.clone(), ip: v4.ip, broadcast: v4.broadcast, loopback: i.is_loopback() }),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// The interface `name` names, by its name or its address.
+fn named<'a>(name: &str, all: &'a [Interface]) -> Result<&'a Interface, String> {
+    let name = name.trim();
+    all.iter().find(|i| i.name == name || i.ip.to_string() == name).ok_or_else(|| format!("no network interface {name} on this computer"))
+}
+
+/// Where Art-Net broadcast goes, out of `interface` (empty for every one):
+/// each network's own broadcast address, as desks broadcast Art-Net, since
+/// the all-ones address 255.255.255.255 is not delivered back to this
+/// computer on macOS, so a receiver here (airsplice-player) would miss it.
+/// Loopback when there is no network.
+pub fn broadcast_targets(interface: &str, all: &[Interface]) -> Result<Vec<Ipv4Addr>, String> {
+    if !interface.trim().is_empty() {
+        let i = named(interface, all)?;
+        return i.broadcast.map(|b| vec![b]).ok_or_else(|| format!("network interface {} has no broadcast address", interface.trim()));
+    }
+    let mut out: Vec<Ipv4Addr> = all.iter().filter(|i| !i.loopback).filter_map(|i| i.broadcast).collect();
     out.sort();
     out.dedup();
     if out.is_empty() {
         out.push(Ipv4Addr::LOCALHOST);
     }
-    out
+    Ok(out)
+}
+
+/// The address multicast goes out from, for `interface`: unspecified (the
+/// system's choice) when it is empty.
+pub fn multicast_from(interface: &str, all: &[Interface]) -> Result<Ipv4Addr, String> {
+    if interface.trim().is_empty() {
+        return Ok(Ipv4Addr::UNSPECIFIED);
+    }
+    named(interface, all).map(|i| i.ip)
+}
+
+/// Every network's broadcast address (`broadcast_targets` for none named).
+pub fn broadcast_addresses() -> Vec<Ipv4Addr> {
+    broadcast_targets("", &interfaces()).unwrap_or_default()
 }
 
 /// The thread beside the DMX thread: sends what `Wire::later` and
@@ -713,15 +755,30 @@ fn run_beside(wire: &Wire) {
 fn run(wire: &Wire) {
     let mut sequence: u8 = 0;
     let mut last = Frame::default();
-    let mut broadcasts = broadcast_addresses();
+    let mut nets = interfaces();
     let mut looked = Instant::now();
+    // The interface multicast was last set to go out from.
+    let mut multicast_set = Ipv4Addr::UNSPECIFIED;
     let source = sacn_source(wire.cid);
-    let send = |frame: &Frame, sequence: u8, terminated: bool, broadcasts: &[Ipv4Addr]| -> Option<String> {
+    let send = |frame: &Frame, sequence: u8, terminated: bool, nets: &[Interface], multicast_set: &mut Ipv4Addr| -> Option<String> {
         // A USB interface has its own thread.
         let protocol = frame.protocol.filter(|p| !p.is_usb())?;
         let Some(socket) = &wire.socket else { return Some("no network socket".into()) };
         // One universe that cannot be sent does not stop the others.
         let mut error = None;
+        // Only broadcast and multicast are sent out of the interface named:
+        // a node's own address is reached by the route to it.
+        let broadcasts = broadcast_targets(&frame.interface, nets);
+        if protocol == Protocol::Sacn && frame.host.trim().is_empty() {
+            match multicast_from(&frame.interface, nets) {
+                Ok(from) if from != *multicast_set => match socket2::SockRef::from(socket).set_multicast_if_v4(&from) {
+                    Ok(()) => *multicast_set = from,
+                    Err(e) => return Some(format!("sACN multicast from {}: {e}", frame.interface.trim())),
+                },
+                Ok(_) => {}
+                Err(e) => return Some(e),
+            }
+        }
         for (universe, slots) in &frame.universes {
             let (to, number) = match destination(protocol, &frame.host, *universe) {
                 Ok(d) => d,
@@ -735,7 +792,10 @@ fn run(wire: &Wire) {
                 _ => airsplice_dmx::artnet(number, sequence, slots),
             };
             let targets: Vec<SocketAddr> = if to.ip() == IpAddr::V4(Ipv4Addr::BROADCAST) {
-                broadcasts.iter().map(|ip| SocketAddr::new((*ip).into(), to.port())).collect()
+                match &broadcasts {
+                    Ok(b) => b.iter().map(|ip| SocketAddr::new((*ip).into(), to.port())).collect(),
+                    Err(e) => return Some(e.clone()),
+                }
             } else {
                 vec![to]
             };
@@ -752,10 +812,10 @@ fn run(wire: &Wire) {
     // Tell receivers a source has stopped sending `frame`'s universes, as
     // the standard asks: three packets, each with its own sequence number,
     // since a receiver drops one that repeats the last.
-    let terminate = |frame: &Frame, sequence: &mut u8, broadcasts: &[Ipv4Addr]| {
+    let terminate = |frame: &Frame, sequence: &mut u8, nets: &[Interface], multicast_set: &mut Ipv4Addr| {
         for _ in 0..3 {
             *sequence = next(*sequence);
-            send(frame, *sequence, true, broadcasts);
+            send(frame, *sequence, true, nets, multicast_set);
         }
     };
     // When the next send is due: every `DMX_INTERVAL` whatever a send takes.
@@ -764,7 +824,7 @@ fn run(wire: &Wire) {
         wire.beat();
         // Networks come and go (Wi-Fi, a cable plugged in).
         if looked.elapsed() > Duration::from_secs(2) {
-            broadcasts = broadcast_addresses();
+            nets = interfaces();
             looked = Instant::now();
         }
         // The levels as they are now, from whoever drives this.
@@ -773,17 +833,17 @@ fn run(wire: &Wire) {
         }
         let frame = held(&wire.shared).frame.clone();
         // sACN universes no longer sent are let go of straight away: all of
-        // them when the protocol or the host changes, else the ones the
-        // patch no longer has.
+        // them when the protocol, the host or the interface changes, else
+        // the ones the patch no longer has.
         if last.protocol == Some(Protocol::Sacn) {
-            let moved = frame.protocol != last.protocol || frame.host != last.host;
+            let moved = frame.protocol != last.protocol || frame.host != last.host || frame.interface != last.interface;
             let gone: BTreeMap<u16, [u8; 512]> = last.universes.iter().filter(|(u, _)| moved || !frame.universes.contains_key(u)).map(|(u, l)| (*u, *l)).collect();
             if !gone.is_empty() {
-                terminate(&Frame { universes: gone, ..last.clone() }, &mut sequence, &broadcasts);
+                terminate(&Frame { universes: gone, ..last.clone() }, &mut sequence, &nets, &mut multicast_set);
             }
         }
         sequence = next(sequence);
-        let error = send(&frame, sequence, false, &broadcasts);
+        let error = send(&frame, sequence, false, &nets, &mut multicast_set);
         held(&wire.shared).error = error;
         last = frame;
         due += DMX_INTERVAL;
@@ -795,7 +855,7 @@ fn run(wire: &Wire) {
         }
     }
     if last.protocol == Some(Protocol::Sacn) {
-        terminate(&last, &mut sequence, &broadcasts);
+        terminate(&last, &mut sequence, &nets, &mut multicast_set);
     }
 }
 
@@ -817,6 +877,45 @@ mod tests {
     fn sacn_says_who_this_console_is() {
         let p = airsplice_dmx::sacn(&sacn_source(*b"airsplice-light!"), 1, 0, &[0; 512], false);
         assert_eq!((&p[22..38], &p[44..62], p[108]), (&b"airsplice-light!"[..], &b"Airsplice Lighting"[..], 100));
+    }
+
+    #[test]
+    fn broadcast_and_multicast_go_out_of_the_interface_the_show_names() {
+        let iface = |name: &str, ip: [u8; 4], broadcast: Option<[u8; 4]>, loopback| Interface { name: name.into(), ip: ip.into(), broadcast: broadcast.map(Ipv4Addr::from), loopback };
+        let all = [
+            iface("lo", [127, 0, 0, 1], None, true),
+            iface("en0", [192, 168, 1, 20], Some([192, 168, 1, 255]), false),
+            iface("en1", [10, 0, 0, 5], Some([10, 0, 0, 255]), false),
+        ];
+        // None named: as before, every network and the system's choice.
+        assert_eq!(broadcast_targets("", &all), Ok(vec![Ipv4Addr::new(10, 0, 0, 255), Ipv4Addr::new(192, 168, 1, 255)]));
+        assert_eq!(multicast_from(" ", &all), Ok(Ipv4Addr::UNSPECIFIED));
+        // Named, by name or by address: that one only.
+        assert_eq!(broadcast_targets("en1", &all), Ok(vec![Ipv4Addr::new(10, 0, 0, 255)]));
+        assert_eq!(broadcast_targets(" 192.168.1.20 ", &all), Ok(vec![Ipv4Addr::new(192, 168, 1, 255)]));
+        assert_eq!(multicast_from("en0", &all), Ok(Ipv4Addr::new(192, 168, 1, 20)));
+        // One that is not there, or cannot broadcast, is said so.
+        assert!(broadcast_targets("en7", &all).unwrap_err().contains("no network interface en7"));
+        assert!(multicast_from("en7", &all).is_err());
+        assert!(broadcast_targets("lo", &all).unwrap_err().contains("no broadcast address"));
+    }
+
+    #[test]
+    fn an_interface_that_is_not_there_is_said_so_and_sends_nothing() {
+        let output = Output::start();
+        output.set_frame(Frame { interface: "no-such-interface".into(), ..sacn_frame(&[1], "") });
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(output.dmx_error().is_some_and(|e| e.contains("no-such-interface")), "{:?}", output.dmx_error());
+        // Multicast from the loopback interface is taken.
+        output.set_frame(Frame { interface: "127.0.0.1".into(), ..sacn_frame(&[1], "") });
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(output.dmx_error(), None);
     }
 
     #[test]

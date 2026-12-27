@@ -48,6 +48,8 @@ pub enum Field {
     AddPort,
     AddMidiChannel,
     DmxHost,
+    /// The network interface broadcast and multicast go out of.
+    DmxInterface,
     UsbUniverse,
     /// A field of the fixture type being edited.
     Editor(EditorField),

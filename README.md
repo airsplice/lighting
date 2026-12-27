@@ -199,7 +199,10 @@ Show control (OSC and MIDI Show Control), Philips Hue and Startup.
 - **DMX:** Art-Net or sACN, 40 times a second. Leave **Send to** empty to
   broadcast Art-Net on every network this computer is on, or to send sACN to
   each universe's multicast group. Type an IP address (optionally with a
-  port) to send to one node. Or a USB interface, for one universe: **USB
+  port) to send to one node. On a computer with several networks, name the
+  one to send from in **Network** (its name, such as `en0`, or its address);
+  empty broadcasts on every network and leaves sACN multicast to the
+  computer's routing. Or a USB interface, for one universe: **USB
   Pro** for an Enttec DMX USB Pro or another interface speaking its
   protocol, **Open DMX** for an FTDI Open DMX cable.
 - **OSC and MIDI fixtures** are sent a control's value when it changes.

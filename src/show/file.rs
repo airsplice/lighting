@@ -247,6 +247,23 @@ mod tests {
     }
 
     #[test]
+    fn the_network_interface_is_kept_only_when_one_is_named() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-interface-{}", std::process::id()));
+        let path = dir.join("show.airsplice");
+        let mut show = Show::demo();
+        show.save(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("dmx_interface"), "a show that names none is written as before");
+        show.output.dmx_interface = "en1".into();
+        show.save(&path).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("  dmx_interface: en1\n"));
+        assert_eq!(Show::load(&path).unwrap().output.dmx_interface, "en1");
+        // A show from before there was one sends as it always did.
+        std::fs::write(&path, "version: 1\nlighting:\n  output:\n    protocol: sacn\n").unwrap();
+        assert_eq!(Show::load(&path).unwrap().output.dmx_interface, "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_show_shares_its_file_with_the_players_playlist() {
         let dir = std::env::temp_dir().join(format!("airsplice-lighting-shared-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

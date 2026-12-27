@@ -21,6 +21,8 @@ serde_json = "1.0.154"
 dirs = "7.0.0"
 # Lists the network interfaces, so Art-Net is broadcast on each one.
 if-addrs = "0.15.0"
+# Sends sACN multicast out of the interface the show names.
+socket2 = "0.6"
 # Art-Net and sACN packets (airsplice-common).
 airsplice-dmx = { git = "https://github.com/airsplice/common", branch = "gpui-and-packaging" }
 # Shows are saved in .airsplice files, the documents Airsplice tools share,
