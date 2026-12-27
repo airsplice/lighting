@@ -9,7 +9,8 @@ use crate::output::hue::{Area, Bridge, Kind, Light};
 /// A console paired with a bridge that has these lights.
 fn with_lights(view: &gpui::Entity<Console>, cx: &mut VisualTestContext, lights: &[(&str, &str, Kind)]) {
     view.update(cx, |c, cx| {
-        c.paired_hue(Bridge { id: "b1".into(), name: "Stage".into(), host: "127.0.0.1".into(), key: "secret".into(), certificate: "00".into(), client_key: "00".into(), area: None }, cx);
+        c.bridges.paired_with(Bridge { id: "b1".into(), name: "Stage".into(), host: "127.0.0.1".into(), key: "secret".into(), certificate: "00".into(), client_key: "00".into(), area: None });
+        c.send_hue_bridges(cx);
         c.bridges.lights = lights.iter().map(|(id, name, kind)| ("b1".to_string(), Light { id: (*id).into(), name: (*name).into(), kind: *kind, mirek: (153, 500) })).collect();
         cx.notify();
     });

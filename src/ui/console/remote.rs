@@ -45,6 +45,20 @@ impl Remote {
         }
     }
 
+    /// Listen for OSC, or stop; kept.
+    pub fn set_osc(&mut self, on: bool) {
+        self.settings.osc = on;
+        self.restart();
+        self.save();
+    }
+
+    /// Listen on `port` from now; kept.
+    pub fn set_port(&mut self, port: u16) {
+        self.settings.osc_port = port;
+        self.restart();
+        self.save();
+    }
+
     /// Keep the settings, on their writer's thread.
     fn save(&self) {
         if let Some(keeper) = &self.keeper {
@@ -79,17 +93,38 @@ impl Remote {
 impl Console {
     pub(in crate::ui) fn set_remote_osc(&mut self, on: bool, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        self.remote.settings.osc = on;
-        self.remote.restart();
+        self.remote.set_osc(on);
         self.desk.read(cx).playback.listen(self.remote.commands());
-        self.remote.save();
         cx.notify();
     }
 
     pub(super) fn set_remote_port(&mut self, port: u16, cx: &mut App) {
-        self.remote.settings.osc_port = port;
-        self.remote.restart();
+        self.remote.set_port(port);
         self.desk.read(cx).playback.listen(self.remote.commands());
-        self.remote.save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc_listens_on_the_port_set_only_while_switched_on_and_the_settings_are_kept() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = dir.join("working.json");
+        let mut remote = Remote::open(Some(&store));
+        assert_eq!((remote.settings.osc, remote.port()), (false, None));
+        // Any free port.
+        remote.set_port(0);
+        assert_eq!(remote.port(), None, "not until switched on");
+        remote.set_osc(true);
+        assert!(remote.port().is_some_and(|p| p != 0) && remote.commands().is_some() && remote.problem.is_none());
+        remote.set_osc(false);
+        assert_eq!((remote.port(), remote.commands().is_some()), (None, false));
+        remote.flush();
+        let again = Remote::open(Some(&store));
+        assert_eq!((again.settings.osc, again.settings.osc_port), (false, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

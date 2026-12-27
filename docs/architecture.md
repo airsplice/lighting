@@ -165,6 +165,7 @@ editor, menus, the drag) and these models, and coordinates between them:
 | `pointer` | the drag under way, where draggable controls were drawn, and pad geometry |
 | `stage` | what was on stage, kept in `stage.json` beside the working show a second at most after it changes and on quitting, and whether it is brought back at launch |
 | `hue` | the Philips Hue bridges paired (kept in `hue.json`, beside the working show, with how each is connected to), their lights and entertainment areas, and pairing |
+| `remote` | the OSC listener, whether it is on and its port, kept in `remote.json` |
 | `selection` | how a click changes which channels are selected; the color mode |
 | `patch`'s `AddForm` | the add form: the type and mode chosen, how many and where, following the next free channel and address, and the Hue lights chosen, patched all or none |
 | `type_editor` | the fixture type being made or changed and every edit to it: modes, controls, channels and widths, MIDI kinds, ranges, and the typed fields, checked |
@@ -193,9 +194,10 @@ listing the folder skips set-aside names. They are written on the
 The models need no window: their tests are plain unit tests. Turning
 input into calls on the desk and the models is `impl Console`, one module
 per area: `playback`, `blind`, `programmer`, `drag`, `cues`, `typing`,
-`patch`, `hue` and `files`. Still there and not on the desk: Hue
-pairing, remote settings, and opening and saving files, which need the
-window's prompts or executor.
+`patch`, `hue` and `files`. Hue pairing (`Bridges`) and the remote
+settings (`Remote`) are on their models; the console only hands what
+they change to the output and to playback. Opening and saving files are
+still the console's, as they need the window's prompts and executor.
 
 `Desk` itself knows nothing of GPUI; the console wraps it in an
 `Entity<Desk>` and observes it. A change goes through `desk.as_mut(cx)`,

@@ -262,7 +262,7 @@ impl Console {
                 }
                 self.desk.as_mut(cx).show.output.msc_device = d;
             }
-            Field::HueHost => self.set_hue_host(text)?,
+            Field::HueHost => self.bridges.set_host(text)?,
             Field::RemotePort => {
                 let port = number(text, "port", 1, 65535)?;
                 self.set_remote_port(port, cx);

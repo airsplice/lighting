@@ -95,6 +95,75 @@ impl Bridges {
         self.keep()
     }
 
+    /// Pairing started, or why it could not.
+    pub fn pairing_started(&mut self, started: Result<Pairing, String>) {
+        match started {
+            Ok(p) => {
+                self.pairing = Some(p);
+                self.status = Some(("Connecting".into(), false));
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    /// Paired with `bridge`: kept, and said.
+    pub fn paired_with(&mut self, bridge: Bridge) {
+        self.status = Some((format!("Paired with {}", bridge.name), false));
+        if let Err(e) = self.put(bridge) {
+            self.status = Some((format!("Paired until you quit, but not saved: {e}"), true));
+        }
+        self.host.clear();
+    }
+
+    /// Take in how pairing is going: whether there was anything to show,
+    /// and whether a bridge was paired.
+    pub fn step_pairing(&mut self) -> (bool, bool) {
+        match self.pairing.as_ref().map(Pairing::progress) {
+            Some(Progress::Button) => {
+                let status = Some(("Press the round button on the bridge".to_string(), false));
+                let news = self.status != status;
+                self.status = status;
+                (news, false)
+            }
+            Some(Progress::Done(bridge)) => {
+                self.pairing = None;
+                self.paired_with(bridge);
+                (true, true)
+            }
+            Some(Progress::Failed(e)) => {
+                self.pairing = None;
+                self.status = Some((format!("Not paired: {e}"), true));
+                (true, false)
+            }
+            Some(Progress::Connecting) | None => (false, false),
+        }
+    }
+
+    /// Forget a bridge, its lights and areas.
+    pub fn forget(&mut self, id: &str) -> Result<(), String> {
+        self.paired.retain(|b| b.id != id);
+        self.lights.retain(|(b, _)| b != id);
+        self.areas.retain(|(b, _)| b != id);
+        self.keep()
+    }
+
+    /// Stream to one of a bridge's entertainment areas, or to none; false
+    /// if the bridge is not paired.
+    pub fn set_area(&mut self, id: &str, area: Option<String>) -> Result<bool, String> {
+        let Some(b) = self.paired.iter_mut().find(|b| b.id == id) else { return Ok(false) };
+        b.area = area;
+        self.keep().map(|()| true)
+    }
+
+    /// The address typed for a bridge to pair, checked.
+    pub fn set_host(&mut self, text: &str) -> Result<(), String> {
+        if !text.is_empty() {
+            parse_host(text)?;
+        }
+        self.host = text.into();
+        Ok(())
+    }
+
     pub fn is_pairing(&self) -> bool {
         self.pairing.is_some()
     }
@@ -131,27 +200,19 @@ impl Console {
     /// Pair with the bridge at the address typed.
     pub(in crate::ui) fn pair_hue(&mut self, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        match self.desk.read(cx).output.pair_hue(&self.bridges.host) {
-            Ok(p) => {
-                self.bridges.pairing = Some(p);
-                self.bridges.status = Some(("Connecting".into(), false));
-            }
-            Err(e) => self.bridges.status = Some((e, true)),
-        }
+        let started = self.desk.read(cx).output.pair_hue(&self.bridges.host);
+        self.bridges.pairing_started(started);
         cx.notify();
     }
 
     /// Forget a bridge. Its fixtures stay patched, for when it is paired
     /// again.
     pub(in crate::ui) fn forget_hue(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.bridges.paired.retain(|b| b.id != id);
-        self.bridges.lights.retain(|(b, _)| b != id);
-        self.bridges.areas.retain(|(b, _)| b != id);
         self.add.lights.retain(|(b, _)| b != id);
-        if let Err(e) = self.bridges.keep() {
+        if let Err(e) = self.bridges.forget(id) {
             self.desk.as_mut(cx).set_notice(format!("Not saved: {e}"), true);
         }
-        self.desk.read(cx).output.set_hue_bridges(&self.bridges.paired);
+        self.send_hue_bridges(cx);
         cx.notify();
     }
 
@@ -160,59 +221,33 @@ impl Console {
     /// the bridge's key: not the show's.
     pub(in crate::ui) fn set_hue_area(&mut self, id: &str, area: Option<String>, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        let Some(b) = self.bridges.paired.iter_mut().find(|b| b.id == id) else { return };
-        b.area = area;
-        if let Err(e) = self.bridges.keep() {
-            self.desk.as_mut(cx).set_notice(format!("Not saved: {e}"), true);
+        match self.bridges.set_area(id, area) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => self.desk.as_mut(cx).set_notice(format!("Not saved: {e}"), true),
         }
-        self.desk.read(cx).output.set_hue_bridges(&self.bridges.paired);
+        self.send_hue_bridges(cx);
         cx.notify();
     }
 
-    pub(super) fn paired_hue(&mut self, bridge: Bridge, cx: &mut App) {
-        self.bridges.status = Some((format!("Paired with {}", bridge.name), false));
-        if let Err(e) = self.bridges.put(bridge) {
-            self.bridges.status = Some((format!("Paired until you quit, but not saved: {e}"), true));
-        }
-        self.bridges.host.clear();
+    /// The output sends to the bridges paired now.
+    pub(super) fn send_hue_bridges(&self, cx: &App) {
         self.desk.read(cx).output.set_hue_bridges(&self.bridges.paired);
     }
 
     /// Take in what pairing and the bridges have done since the last tick;
     /// whether there was anything.
     pub(super) fn tick_hue(&mut self, cx: &mut App) -> bool {
-        let mut news = self.desk.read(cx).output.hue_changed();
+        let news = self.desk.read(cx).output.hue_changed();
         if news {
             self.bridges.lights = self.desk.read(cx).output.hue_lights();
             self.bridges.areas = self.desk.read(cx).output.hue_areas();
         }
-        match self.bridges.pairing.as_ref().map(Pairing::progress) {
-            Some(Progress::Button) => {
-                let status = Some(("Press the round button on the bridge".to_string(), false));
-                news |= self.bridges.status != status;
-                self.bridges.status = status;
-            }
-            Some(Progress::Done(bridge)) => {
-                self.bridges.pairing = None;
-                self.paired_hue(bridge, cx);
-                news = true;
-            }
-            Some(Progress::Failed(e)) => {
-                self.bridges.pairing = None;
-                self.bridges.status = Some((format!("Not paired: {e}"), true));
-                news = true;
-            }
-            Some(Progress::Connecting) | None => {}
+        let (pairing, paired) = self.bridges.step_pairing();
+        if paired {
+            self.send_hue_bridges(cx);
         }
-        news
-    }
-
-    pub(super) fn set_hue_host(&mut self, text: &str) -> Result<(), String> {
-        if !text.is_empty() {
-            parse_host(text)?;
-        }
-        self.bridges.host = text.into();
-        Ok(())
+        news || pairing
     }
 
     /// Choose a light to patch, or not to.
@@ -254,6 +289,27 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairing_is_said_as_it_goes_and_a_paired_bridge_is_kept_and_can_be_forgotten() {
+        let mut bridges = Bridges::default();
+        assert!(bridges.set_host("not an address").is_err());
+        bridges.set_host("10.0.0.5").unwrap();
+        bridges.pairing_started(Err("no network".into()));
+        assert_eq!((bridges.is_pairing(), bridges.status.clone()), (false, Some(("no network".into(), true))));
+        let bridge = Bridge { id: "b1".into(), name: "Stage".into(), host: "10.0.0.5".into(), key: "secret".into(), certificate: "00".into(), client_key: "00".into(), area: None };
+        bridges.pairing_started(Ok(Pairing::done(bridge)));
+        assert_eq!((bridges.is_pairing(), bridges.status.clone()), (true, Some(("Connecting".into(), false))));
+        assert_eq!(bridges.step_pairing(), (true, true));
+        assert_eq!((bridges.is_pairing(), bridges.status.clone(), bridges.host.as_str()), (false, Some(("Paired with Stage".into(), false)), ""));
+        assert_eq!(bridges.step_pairing(), (false, false), "nothing more");
+        assert_eq!(bridges.set_area("b1", Some("area".into())), Ok(true));
+        assert_eq!(bridges.set_area("b2", None), Ok(false), "not paired");
+        assert_eq!(bridges.paired[0].area.as_deref(), Some("area"));
+        bridges.lights.push(("b1".into(), Light { id: "l".into(), name: "Lamp".into(), kind: Kind::Color, mirek: (153, 500) }));
+        bridges.forget("b1").unwrap();
+        assert!(bridges.paired.is_empty() && bridges.lights.is_empty());
+    }
 
     #[test]
     fn paired_bridges_are_kept_for_this_user_alone() {
