@@ -20,7 +20,7 @@ pub(super) use crate::show::Cue;
 pub(super) fn console(cx: &mut gpui::TestAppContext, store: Option<PathBuf>) -> (gpui::Entity<Console>, &mut VisualTestContext) {
     cx.update(bind_keys);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut c = Console::new(store, Output::silent(), window, cx);
+        let mut c = Console::new(store, Output::manual(), window, cx);
         c.desk.fake_now = Some(0.0);
         // As a console a moment after launch has it.
         c.library.wait_for_ofl();
@@ -56,9 +56,13 @@ pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str, modifier
     cx.run_until_parked();
 }
 
-/// Universe 1's level at `address`, as the DMX thread would send it.
+/// Universe 1's level at `address`, as it goes out: in the Art-Net
+/// packets the output puts on the network at its next send.
 pub(super) fn dmx(view: &gpui::Entity<Console>, cx: &mut VisualTestContext, address: usize) -> u8 {
-    view.read_with(cx, |c, _| c.desk.output.frame().universes.get(&1).map_or(0, |u| u[address - 1]))
+    view.read_with(cx, |c, _| {
+        c.desk.output.send_now();
+        crate::desk::tests::artnet(&c.desk.output.take_sent(), 1).map_or(0, |slots| slots[address - 1])
+    })
 }
 
 /// The programmer's value of `param` on `channel`.

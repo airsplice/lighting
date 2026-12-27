@@ -113,9 +113,10 @@ impl Desk {
     /// to wait for).
     pub fn tick(&mut self) -> bool {
         let now = self.now();
-        // No DMX thread: its work is done here.
+        // No DMX thread: its work is done here, sending included.
         if !self.output.has_thread() {
             self.playback.step(|| now, &self.output);
+            self.output.send_now();
         }
         self.engine.settle(now);
         self.exchange();
@@ -183,5 +184,112 @@ impl Desk {
 
     pub fn set_notice(&mut self, text: impl Into<String>, error: bool) {
         self.notice = Some((text.into(), error));
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::net::SocketAddr;
+
+    use super::*;
+    use crate::show::Protocol;
+
+    /// The slots of the last Art-Net packet for `universe` (from 1) in
+    /// what an output sent.
+    pub fn artnet(sent: &[(SocketAddr, Vec<u8>)], universe: u16) -> Option<[u8; 512]> {
+        sent.iter().rev().map(|(_, p)| p).find(|p| p.starts_with(b"Art-Net\0") && u16::from_le_bytes([p[14], p[15]]) + 1 == universe).map(|p| p[18..530].try_into().unwrap())
+    }
+
+    /// An sACN packet as a receiver reads it: (universe, sequence,
+    /// terminated, first slot).
+    fn sacn(p: &[u8]) -> (u16, u8, bool, u8) {
+        assert_eq!(&p[4..16], b"ASC-E1.17\0\0\0", "an sACN packet");
+        (u16::from_be_bytes([p[113], p[114]]), p[111], p[112] & 0x40 != 0, p[126])
+    }
+
+    /// A desk with nothing behind it but a manual output, at time `0`.
+    fn desk(show: Show) -> Desk {
+        let mut desk = Desk::new(Output::manual());
+        desk.fake_now = Some(0.0);
+        desk.load_show(show);
+        desk.output.take_sent();
+        desk
+    }
+
+    fn at(desk: &mut Desk, t: f64) -> Vec<(SocketAddr, Vec<u8>)> {
+        desk.fake_now = Some(t);
+        desk.tick();
+        desk.output.take_sent()
+    }
+
+    #[test]
+    fn go_fades_on_the_wire_as_art_net() {
+        let mut desk = desk(Show::demo());
+        desk.go();
+        // Its OSC aside, only DMX.
+        desk.output.take_sent();
+        // Cue 1 fades front 1 (address 101) to 70% over 3 s.
+        let sent = at(&mut desk, 1.5);
+        assert!(!sent.is_empty() && sent.iter().all(|(to, p)| to.port() == airsplice_dmx::ARTNET_PORT && p.len() == 530), "{} packets", sent.len());
+        let (_, p) = &sent[0];
+        assert_eq!((&p[8..10], &p[10..12]), (&[0x00, 0x50][..], &[0, 14][..]), "ArtDmx, protocol 14");
+        assert_eq!(artnet(&sent, 1).unwrap()[100], 89, "35%, halfway through the fade");
+        let later = at(&mut desk, 10.0);
+        assert_eq!(artnet(&later, 1).unwrap()[100], 179);
+        assert_eq!(later[0].1[12], p[12].wrapping_add(1).max(1), "the next sequence number");
+    }
+
+    #[test]
+    fn sacn_goes_to_its_multicast_group_and_is_terminated_when_the_host_changes() {
+        let mut show = Show::demo();
+        show.output.protocol = Protocol::Sacn;
+        let mut desk = desk(show);
+        let sent = at(&mut desk, 1.0);
+        assert!(sent.iter().all(|(to, _)| *to == "239.255.0.1:5568".parse().unwrap()), "{sent:?}");
+        let (universe, first, terminated, _) = sacn(&sent[0].1);
+        assert_eq!((universe, terminated), (1, false));
+        // To one node: the multicast stream is ended first, three times,
+        // each with its own sequence number, and the node is sent data.
+        desk.show.output.dmx_host = "10.0.0.9".into();
+        desk.push_frame();
+        let sent = at(&mut desk, 1.1);
+        let heard: Vec<(String, (u16, u8, bool, u8))> = sent.iter().map(|(to, p)| (to.to_string(), sacn(p))).collect();
+        let next = |s: u8| s.wrapping_add(1).max(1);
+        assert_eq!(heard[..3].iter().map(|h| (h.0.as_str(), h.1.1, h.1.2)).collect::<Vec<_>>(), [("239.255.0.1:5568", next(first), true), ("239.255.0.1:5568", next(next(first)), true), ("239.255.0.1:5568", next(next(next(first))), true)]);
+        assert_eq!(&heard[3..].iter().map(|h| (h.0.as_str(), h.1.2)).collect::<Vec<_>>(), &[("10.0.0.9:5568", false)]);
+    }
+
+    #[test]
+    fn a_cues_osc_goes_to_its_host_and_is_said() {
+        let mut desk = desk(Show::demo());
+        desk.go();
+        desk.push_frame();
+        let sent = desk.output.take_sent();
+        let osc: Vec<_> = sent.iter().filter(|(to, _)| to.port() == 8000).collect();
+        assert_eq!(osc.len(), 1, "{sent:?}");
+        assert_eq!((osc[0].0, osc[0].1.as_slice()), ("127.0.0.1:8000".parse().unwrap(), airsplice_remote::osc::message("/airsplice/clip/1", &[]).as_slice()));
+        assert_eq!(desk.notice, Some(("Cue 1 sent OSC /airsplice/clip/1".into(), false)));
+        // A host name is never looked up by a manual output: not found.
+        desk.show.output.osc_host = "show-laptop".into();
+        desk.go();
+        desk.push_frame();
+        assert!(desk.notice.as_ref().is_some_and(|n| n.1 && n.0.contains("show-laptop not found")), "{:?}", desk.notice);
+    }
+
+    #[test]
+    fn a_follow_goes_by_itself_and_sends_its_cues_triggers() {
+        let mut show = Show::demo();
+        show.cues[0].follow = Some(1.0);
+        let mut desk = desk(show);
+        desk.go();
+        assert!(desk.tick(), "fading");
+        desk.output.take_sent();
+        at(&mut desk, 0.5);
+        assert_eq!(desk.engine.active(), Some(CueNumber::whole(1)));
+        let sent = at(&mut desk, 1.0);
+        assert!(desk.take_news(), "playback moved by itself");
+        assert_eq!(desk.engine.active(), Some(CueNumber::whole(2)));
+        assert!(sent.iter().any(|(to, p)| to.port() == 8000 && *p == airsplice_remote::osc::message("/airsplice/clip/2", &[])), "cue 2's OSC");
+        assert_eq!(desk.notice, Some(("Cue 2 sent OSC /airsplice/clip/2".into(), false)));
     }
 }

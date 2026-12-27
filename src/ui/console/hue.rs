@@ -131,7 +131,7 @@ impl Console {
     /// Pair with the bridge at the address typed.
     pub(in crate::ui) fn pair_hue(&mut self, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        if !self.desk.output.is_silent() {
+        if self.desk.output.opens_devices() {
             match Pairing::start(&self.bridges.host) {
                 Ok(p) => {
                     self.bridges.pairing = Some(p);

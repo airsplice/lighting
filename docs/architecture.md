@@ -5,7 +5,8 @@ layers below it.
 
 | Layer | Path | Depends on | Does |
 |---|---|---|---|
-| UI | `src/ui/` | everything below, GPUI | the window: state, what the user does, drawing |
+| UI | `src/ui/` | everything below, GPUI | the window: its own state, what the user does, drawing |
+| Desk | `src/desk.rs` | `engine`, `output`, `playback`, `show` | the show, the engine and the output, and what moves playback from the console's side (GO, BACK, Release, the hold around them); no window, so tests drive it directly |
 | Playback's time | `src/playback.rs` | `engine`, `output`, `remote`, `show` | plays a copy of the engine and the show on the DMX thread: fades, follows and their triggers, the remote's commands, the levels at each interval |
 | Output | `src/output/` | `show`, `airsplice-remote`, `airsplice-midi` | sends DMX (network or USB), fixtures' OSC and MIDI, Philips Hue lights' states, and cues' OSC and MIDI Show Control |
 | Remote | `src/remote.rs` | `show`, `airsplice-remote` | hears OSC and turns it into playback commands; its settings, kept on this computer |
@@ -129,9 +130,21 @@ looks.
 
 The UI follows the model and view split GPUI apps use.
 
-**State and actions, `ui/console/`.** `Console` is the root entity. It owns
-the show, the engine, the output and these models, and coordinates
-between them:
+**The desk, `src/desk.rs`.** `Desk` holds the show, the engine, the
+output, the output side's playback, the clock and the status bar's
+notice, with GO, GO to a cue, BACK, Release, `playing` (the hold that
+keeps playback from starting anything by itself across a change) and the
+tick's side of playback. It has no GPUI in it. Making one with an output
+that has a DMX thread starts that thread driving playback; with
+`Output::manual` (tests) nothing runs by itself, `Desk::tick` does the DMX
+thread's step and send, and the datagrams the output would have put on
+the network are kept for the test to read (`Wire::take_sent`): real
+Art-Net, sACN and OSC bytes, with no socket.
+
+**State and actions, `ui/console/`.** `Console` is the root entity. It holds
+a `Desk`, turns what the user does into calls on it, and draws it; it
+owns the window's own state and these models, and coordinates between
+them:
 
 | Model | Holds |
 |---|---|
@@ -189,8 +202,9 @@ saturation and brightness; hex; RGB to RGBW) is this app's own.
 | Where | What |
 |---|---|
 | beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models |
+| `src/desk.rs` | GO, fades, follows and cues' OSC driven on a desk with a manual output, at chosen times, checked on the Art-Net, sACN and OSC bytes it would send |
 | `src/remote.rs` | OSC addresses and their commands, malformed packets, and the listener on a port of its own |
 | airsplice-common's `crates/remote/`, `crates/midi/` | OSC and MSC written and read; MIDI outputs |
-| `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area |
+| `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area, on a manual output: DMX levels are read from the Art-Net packets it would send |
 | `src/output/mod.rs` | DMX and OSC reaching a socket on this computer, on ports of their own |
 | `src/output/hue/` | pairing, fades and streaming against a stand-in bridge on this computer, over TLS and DTLS; with `cargo test -- --ignored openssl`, the DTLS handshake against OpenSSL's server |

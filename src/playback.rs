@@ -390,7 +390,7 @@ mod tests {
     fn nothing_starts_by_itself_while_the_console_is_moving_playback() {
         let (dmx, osc) = (socket(Duration::from_millis(20)), socket(Duration::from_millis(20)));
         let show = show(&dmx, &osc, 0.0, [1.0, 1.0, 1.0]);
-        let output = Output::silent();
+        let output = Output::manual();
         let playback = Playback::new();
         let mut console = Engine::new();
         console.go(&show, 0.0);

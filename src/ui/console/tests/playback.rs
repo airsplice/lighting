@@ -16,9 +16,8 @@ fn go_and_back_run_the_cues_from_the_keyboard_and_the_go_button(cx: &mut gpui::T
     view.update(cx, |c, _| c.desk.push_frame());
     assert_eq!(dmx(&view, cx, 101), 179);
     assert_eq!(dmx(&view, cx, 1), 0, "nothing at airsplice-player's default address");
-    // Its OSC had nowhere to go (no socket in tests): the status bar says so.
-    let notice = view.read_with(cx, |c, _| c.desk.notice.clone()).unwrap();
-    assert!(notice.1 && notice.0.contains("Cue 1") && notice.0.contains("no network socket"), "{notice:?}");
+    // Its OSC went out, and the status bar says so.
+    assert_eq!(view.read_with(cx, |c, _| c.desk.notice.clone()), Some(("Cue 1 sent OSC /airsplice/clip/1".into(), false)));
 
     click(cx, "go", Modifiers::none());
     assert_eq!(view.read_with(cx, |c, _| c.desk.engine.active()), Some(CueNumber::whole(2)), "the GO button");
@@ -82,7 +81,7 @@ fn what_playback_did_while_the_window_was_stuck_is_taken_in_before_anything_else
     view.update(cx, |c, cx| c.tick(cx));
     assert_eq!(active(&view, cx), Some(CueNumber::whole(2)));
     let notice = view.read_with(cx, |c, _| c.desk.notice.clone()).unwrap();
-    assert!(notice.0.starts_with("Cue 2:"), "its OSC was attempted: {notice:?}");
+    assert_eq!(notice.0, "Cue 2 sent OSC /airsplice/clip/2", "its OSC was sent");
     // The next follow goes too, and BACK is pressed before any tick: it is
     // back from cue 3, where the stage is, not from cue 2.
     step(&view, cx, 2.0);
