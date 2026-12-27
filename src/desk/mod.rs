@@ -11,6 +11,7 @@
 //! `tick` does that thread's step, and the packets it would send can be
 //! read back from the output.
 
+mod patch;
 mod programmer;
 
 use std::collections::BTreeSet;

@@ -78,23 +78,6 @@ impl AddForm {
     }
 }
 
-/// The names of a type's modes or of a mode's controls, in order.
-fn names<T>(of: &[T], name: impl Fn(&T) -> &String) -> Vec<&str> {
-    of.iter().map(|t| name(t).as_str()).collect()
-}
-
-/// The names that changed between two lists of the same things, old then
-/// new. A name counts as changed only when the lists are the same length
-/// and it is in the same place, gone from the new list, with a name in its
-/// place the old list did not have. So taking one out, adding one or moving
-/// one renames nothing: what was called Red is still Red.
-fn renamed<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(&'a str, &'a str)> {
-    if before.len() != after.len() {
-        return Vec::new();
-    }
-    before.iter().zip(after).filter(|(b, a)| !after.contains(b) && !before.contains(a)).map(|(b, a)| (*b, *a)).collect()
-}
-
 /// A fixture type being made or changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypeEditor {
@@ -208,9 +191,7 @@ impl Console {
     }
 
     pub(in crate::ui) fn set_fixture_midi_port(&mut self, channel: u32, port: String, cx: &mut Context<Self>) {
-        if let Some(Destination::Midi { port: p, .. }) = self.desk.show.patch.iter_mut().find(|f| f.channel == channel).map(|f| &mut f.at) {
-            *p = port;
-        }
+        self.desk.set_fixture_midi_port(channel, port);
         self.changed(cx);
     }
 
@@ -237,33 +218,20 @@ impl Console {
         }
         let mode = t.modes.get(self.add.mode).map(|m| m.name.clone()).unwrap_or_default();
         let (count, channel) = (self.add.count, self.add.channel);
-        match self.desk.show.add_fixtures(&t, &mode, count, channel, self.add.destination()) {
-            Ok(()) => {
-                let title = t.title();
-                self.desk.set_notice(
-                    if count == 1 { format!("Patched channel {channel}: {title}") } else { format!("Patched channels {channel} thru {}: {title}", channel + count - 1) },
-                    false,
-                );
-                self.reset_add_form();
-            }
-            Err(e) => self.desk.set_notice(e.to_string(), true),
+        if self.desk.add_fixtures(&t, &mode, count, channel, self.add.destination()) {
+            self.reset_add_form();
         }
         self.changed(cx);
     }
 
     pub(in crate::ui) fn remove_fixture(&mut self, channel: u32, cx: &mut Context<Self>) {
-        self.desk.show.remove_fixture(channel);
-        self.desk.selected.remove(&channel);
-        self.desk.engine.programmer.retain(|(c, _), _| *c != channel);
+        self.desk.remove_fixture(channel);
         self.reset_add_form();
         self.changed(cx);
     }
 
     pub(in crate::ui) fn set_protocol(&mut self, protocol: Protocol, cx: &mut Context<Self>) {
-        self.desk.show.output.protocol = protocol;
-        if protocol.is_usb() && self.desk.show.output.usb_port.is_empty() {
-            self.desk.show.output.usb_port = self.serial_ports.first().map(|p| p.path.clone()).unwrap_or_default();
-        }
+        self.desk.set_protocol(protocol, self.serial_ports.first().map(|p| p.path.clone()));
         self.changed(cx);
     }
 
@@ -415,44 +383,7 @@ impl Console {
             return;
         }
         let old_key = e.replaces.clone().unwrap_or_else(|| e.t.key.clone());
-        let moved: Vec<u32> = self.desk.show.patch.iter().filter(|f| f.type_key == old_key).map(|f| f.channel).collect();
-        if !moved.is_empty() {
-            let first = e.t.modes[0].name.clone();
-            let mut renames: Vec<(u32, Param, Param)> = Vec::new();
-            for f in self.desk.show.patch.iter_mut().filter(|f| moved.contains(&f.channel)) {
-                let before = e.original.as_ref().and_then(|o| o.mode(&f.mode));
-                // A fixture follows its mode through a rename.
-                if e.t.mode(&f.mode).is_none()
-                    && let Some(o) = &e.original
-                    && let Some((_, to)) = renamed(&names(&o.modes, |m| &m.name), &names(&e.t.modes, |m| &m.name)).into_iter().find(|(from, _)| *from == f.mode)
-                {
-                    f.mode = to.to_owned();
-                }
-                if let (Some(b), Some(a)) = (before, e.t.mode(&f.mode)) {
-                    for (from, to) in renamed(&names(&b.controls, |c| &c.name), &names(&a.controls, |c| &c.name)) {
-                        renames.push((f.channel, Param::named(from), Param::named(to)));
-                    }
-                }
-                f.type_key = e.t.key.clone();
-                if e.t.mode(&f.mode).is_none() {
-                    f.mode = first.clone();
-                }
-            }
-            // Every value is taken out before any is put back, so one
-            // rename can never land on another's.
-            for cue in &mut self.desk.show.cues {
-                let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some((*channel, *to, cue.moves.get_mut(channel)?.remove(from)?))).collect();
-                for (channel, to, v) in taken {
-                    cue.moves.entry(channel).or_default().insert(to, v);
-                }
-            }
-            let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some(((*channel, *to), self.desk.engine.programmer.remove(&(*channel, *from))?))).collect();
-            for (key, v) in taken {
-                self.desk.engine.programmer.insert(key, v);
-            }
-            self.desk.show.put_type(e.t.clone());
-            self.desk.show.drop_unused_types();
-            self.desk.set_notice(format!("Saved {}", e.t.title()), false);
+        if self.desk.retype(&old_key, &e.t, e.original.as_ref()) {
             self.changed(cx);
         }
         let query = self.add.query.clone();
@@ -749,21 +680,5 @@ mod tests {
         assert!(m.problem().is_none());
         assert_eq!(mode_label(&m), "M (MIDI)");
         assert_eq!(fixtures_dir(Some(Path::new("/c/airsplice-lighting/working.airsplice"))), Some(PathBuf::from("/c/airsplice-lighting/fixtures")));
-    }
-
-    #[test]
-    fn only_a_name_changed_in_place_is_a_rename() {
-        let was = ["Intensity", "Red", "Green", "Blue"];
-        assert_eq!(renamed(&was, &["Dimmer", "Red", "Green", "Blue"]), [("Intensity", "Dimmer")]);
-        assert_eq!(renamed(&was, &["Level", "R", "Green", "Blue"]), [("Intensity", "Level"), ("Red", "R")]);
-        // One taken out: the rest moved up a place and are who they were.
-        assert_eq!(renamed(&was, &["Red", "Green", "Blue"]), []);
-        // One added, at either end.
-        assert_eq!(renamed(&was, &["Intensity", "Red", "Green", "Blue", "White"]), []);
-        // Moved about, and two that swapped names.
-        assert_eq!(renamed(&was, &["Red", "Intensity", "Green", "Blue"]), []);
-        // One taken out and another added in the same edit: Intensity is
-        // not Red, and Blue is not White.
-        assert_eq!(renamed(&was, &["Red", "Green", "Blue", "White"]), []);
     }
 }
