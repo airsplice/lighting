@@ -1,6 +1,11 @@
 //! Serial ports, for USB DMX interfaces: termios on macOS and Linux (with
 //! the OS's own call for a speed termios has no constant for, such as
 //! DMX's 250000), the comm API on Windows. Writing only: nothing is read.
+//!
+//! A write, and waiting for one to go out, gives up after about a second
+//! with `TimedOut` rather than waiting for good: a cable that stops taking
+//! bytes (flow control, a hub that hung) would otherwise hold its thread
+//! forever, and the interface could never be opened again.
 
 use std::io;
 
@@ -33,11 +38,12 @@ impl Serial {
         imp::Port::open(path, baud, two_stop_bits).map(Self)
     }
 
+    /// Write all of `data`, or give up with `TimedOut` (see the module).
     pub fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         self.0.write_all(data)
     }
 
-    /// Wait until everything written has gone out.
+    /// Wait until everything written has gone out, or give up.
     pub fn drain(&mut self) -> io::Result<()> {
         self.0.drain()
     }
@@ -82,6 +88,16 @@ mod unix {
     use std::ffi::CString;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::time::{Duration, Instant};
+
+    /// How long a write, or waiting for one to go out, may go without the
+    /// port taking anything before it is given up on. A DMX frame takes
+    /// 23 ms on the wire.
+    pub const STUCK: Duration = Duration::from_secs(1);
+
+    fn stuck() -> io::Error {
+        io::Error::new(io::ErrorKind::TimedOut, "the port has taken nothing for a second")
+    }
 
     /// Retry a call returning -1 on error while it's interrupted.
     pub fn check<T: Copy + PartialEq + From<i8>>(mut call: impl FnMut() -> T) -> io::Result<T> {
@@ -98,15 +114,12 @@ mod unix {
     }
 
     /// Open read-write, not as the controlling terminal, without waiting
-    /// for carrier (O_NONBLOCK, cleared again once open).
+    /// for carrier. Left non-blocking, so a write that cannot go on waits
+    /// in `poll`, which has a timeout, and never in `write`, which has none.
     pub fn open(path: &str) -> io::Result<OwnedFd> {
         let c = CString::new(path).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path has a NUL"))?;
         let fd = check(|| unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK) })?;
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let raw = fd.as_raw_fd();
-        let flags = check(|| unsafe { libc::fcntl(raw, libc::F_GETFL) })?;
-        check(|| unsafe { libc::fcntl(raw, libc::F_SETFL, flags & !libc::O_NONBLOCK) })?;
-        Ok(fd)
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
     /// Raw, 8N1 or 8N2, no flow control, at `speed` (a termios constant).
@@ -128,18 +141,48 @@ mod unix {
         Ok(())
     }
 
+    /// Write all of `data`, waiting for room up to `STUCK` at a time.
     pub fn write_all(fd: &OwnedFd, mut data: &[u8]) -> io::Result<()> {
+        let mut until = Instant::now() + STUCK;
         while !data.is_empty() {
-            let n = check(|| unsafe { libc::write(fd.as_raw_fd(), data.as_ptr().cast(), data.len()) })?;
+            let n = unsafe { libc::write(fd.as_raw_fd(), data.as_ptr().cast(), data.len()) };
+            if n > 0 {
+                data = &data[n as usize..];
+                until = Instant::now() + STUCK;
+                continue;
+            }
             if n == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
-            data = &data[n as usize..];
+            let e = io::Error::last_os_error();
+            match e.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => {}
+                _ => return Err(e),
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(stuck());
+            }
+            let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+            check(|| unsafe { libc::poll(&mut p, 1, left.as_millis().max(1) as libc::c_int) })?;
         }
         Ok(())
     }
 
-    pub fn drain(fd: &OwnedFd) -> io::Result<()> {
+    /// Wait until what was written has gone out. `tcdrain` has no timeout,
+    /// so first the output queue (`queued`, the OS's count of bytes not yet
+    /// sent) is watched until it is empty, up to `STUCK`; `tcdrain` then
+    /// waits only for the last byte. Where the count cannot be had,
+    /// `tcdrain` alone.
+    pub fn drain(fd: &OwnedFd, queued: impl Fn() -> io::Result<libc::c_int>) -> io::Result<()> {
+        let until = Instant::now() + STUCK;
+        while queued().is_ok_and(|n| n > 0) {
+            if Instant::now() >= until {
+                return Err(stuck());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         check(|| unsafe { libc::tcdrain(fd.as_raw_fd()) }).map(drop)
     }
 }
@@ -153,8 +196,11 @@ mod imp {
 
     // From <sys/ttycom.h> and <IOKit/serial/ioss.h>, as ioctl takes them.
     const TIOCEXCL: libc::c_ulong = 0x2000_740d;
+    const TIOCNXCL: libc::c_ulong = 0x2000_740e;
     const TIOCSBRK: libc::c_ulong = 0x2000_747b;
     const TIOCCBRK: libc::c_ulong = 0x2000_747a;
+    /// `_IOR('t', 115, int)`: the bytes not yet sent.
+    const TIOCOUTQ: libc::c_ulong = 0x4004_7473;
     /// `_IOW('T', 2, speed_t)`: any speed the driver can make.
     const IOSSIOSPEED: libc::c_ulong = 0x8000_0000
         | ((std::mem::size_of::<libc::speed_t>() as libc::c_ulong & 0x1fff) << 16)
@@ -179,6 +225,15 @@ mod imp {
 
     pub struct Port(OwnedFd);
 
+    /// The port is let go of as it was taken (`TIOCEXCL`): the OS keeps a
+    /// port exclusive for as long as anyone has it open, and opening it
+    /// again (after a write it stopped taking) must not be refused.
+    impl Drop for Port {
+        fn drop(&mut self) {
+            unsafe { libc::ioctl(self.0.as_raw_fd(), TIOCNXCL) };
+        }
+    }
+
     impl Port {
         pub fn open(path: &str, baud: u32, two_stop_bits: bool) -> io::Result<Self> {
             let fd = unix::open(path)?;
@@ -202,7 +257,11 @@ mod imp {
         }
 
         pub fn drain(&mut self) -> io::Result<()> {
-            unix::drain(&self.0)
+            let raw = self.0.as_raw_fd();
+            unix::drain(&self.0, || {
+                let mut n: libc::c_int = 0;
+                unix::check(|| unsafe { libc::ioctl(raw, TIOCOUTQ, &mut n) }).map(|_| n)
+            })
         }
 
         pub fn set_break(&mut self, on: bool) -> io::Result<()> {
@@ -268,6 +327,15 @@ mod imp {
 
     pub struct Port(OwnedFd);
 
+    /// The port is let go of as it was taken (`TIOCEXCL`): the OS keeps a
+    /// port exclusive for as long as anyone has it open, and opening it
+    /// again (after a write it stopped taking) must not be refused.
+    impl Drop for Port {
+        fn drop(&mut self) {
+            unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCNXCL) };
+        }
+    }
+
     impl Port {
         pub fn open(path: &str, baud: u32, two_stop_bits: bool) -> io::Result<Self> {
             let fd = unix::open(path)?;
@@ -296,7 +364,11 @@ mod imp {
         }
 
         pub fn drain(&mut self) -> io::Result<()> {
-            unix::drain(&self.0)
+            let raw = self.0.as_raw_fd();
+            unix::drain(&self.0, || {
+                let mut n: libc::c_int = 0;
+                unix::check(|| unsafe { libc::ioctl(raw, libc::TIOCOUTQ, &mut n) }).map(|_| n)
+            })
         }
 
         pub fn set_break(&mut self, on: bool) -> io::Result<()> {

@@ -76,11 +76,12 @@ impl Interface {
 }
 
 /// How long dropping an interface waits for its thread to let go of the
-/// port. A write to a serial port on unix has no timeout, so a cable that
-/// stops taking bytes (flow control, a hub that hung) can block the thread
-/// for good; the thread is then left behind rather than waited for, so
-/// quitting is never held up by it. The process ending ends it.
-const STOP_WAIT: Duration = Duration::from_secs(1);
+/// port. A write that the port stops taking (flow control, a hub that
+/// hung) gives up after about a second (see `serial`), and the thread
+/// then sees it is to stop; if it is held up past this all the same, it is
+/// left behind rather than waited for, so quitting is never held up by it.
+/// The process ending ends it.
+const STOP_WAIT: Duration = Duration::from_secs(2);
 
 impl Drop for Interface {
     fn drop(&mut self) {
@@ -118,6 +119,8 @@ fn run(kind: Kind, path: &str, slots: &Mutex<Vec<u8>>, problem: &Mutex<Option<St
             Kind::Pro => send_pro(&mut port, slots, stop),
             Kind::OpenDmx => send_open(&mut port, slots, stop),
         };
+        // A write the port stopped taking ends here too: the port is
+        // closed and opened again, which clears whatever held it up.
         if let Err(e) = result {
             *problem.lock().unwrap() = Some(e.to_string());
             drop(port);
@@ -182,24 +185,46 @@ mod tests {
         assert_eq!((m.len(), m[517]), (518, 0xe7));
     }
 
-    /// A pseudo-terminal nobody reads from, with its buffer already full,
-    /// so that whatever writes to it blocks.
+    /// A pseudo-terminal nobody reads from: its master end and the path
+    /// of its slave, whose buffer `fill` fills so that whatever writes to
+    /// it blocks.
     #[cfg(unix)]
-    #[test]
-    fn dropping_an_interface_stuck_in_a_write_does_not_hang() {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    fn pty() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd, String) {
+        use std::os::fd::FromRawFd;
         let (mut master, mut slave) = (-1, -1);
         let mut name = [0 as libc::c_char; 128];
         let r = unsafe { libc::openpty(&mut master, &mut slave, name.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) };
         assert_eq!(r, 0);
-        let (_master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let (master, slave) = unsafe { (std::os::fd::OwnedFd::from_raw_fd(master), std::os::fd::OwnedFd::from_raw_fd(slave)) };
         let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_str().unwrap().to_string();
+        (master, slave, path)
+    }
+
+    #[cfg(unix)]
+    fn fill(slave: &std::os::fd::OwnedFd) {
+        use std::os::fd::AsRawFd;
         unsafe { libc::fcntl(slave.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        let junk = [0u8; 1024];
+        while unsafe { libc::write(slave.as_raw_fd(), junk.as_ptr().cast(), junk.len()) } > 0 {}
+    }
+
+    /// Wait up to `limit` for `f` to hold.
+    fn within(limit: Duration, f: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + limit;
+        while !f() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        f()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_an_interface_stuck_in_a_write_does_not_hang() {
+        let (_master, slave, path) = pty();
         let interface = Interface::start(Kind::Pro, &path);
         // Opening a port flushes it, so fill the buffer once it is open.
         std::thread::sleep(Duration::from_millis(400));
-        let junk = [0u8; 1024];
-        while unsafe { libc::write(slave.as_raw_fd(), junk.as_ptr().cast(), junk.len()) } > 0 {}
+        fill(&slave);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(interface.problem(), None, "it is open and sending");
         let (done, rx) = std::sync::mpsc::channel();
@@ -209,8 +234,47 @@ mod tests {
             let _ = done.send(began.elapsed());
         });
         let took = rx.recv_timeout(Duration::from_secs(10)).expect("dropping the interface hung");
-        assert!(took >= STOP_WAIT, "the thread was stuck in a write, so the drop waited for it: {took:?}");
-        assert!(took < Duration::from_secs(5), "and then gave up: {took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
         let _ = dropper.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_interface_whose_port_stops_taking_bytes_is_opened_again_and_carries_on() {
+        use std::os::fd::AsRawFd;
+        let (master, slave, path) = pty();
+        let interface = Interface::start(Kind::Pro, &path);
+        interface.set(&[200]);
+        std::thread::sleep(Duration::from_millis(400));
+        fill(&slave);
+        // The write the port stopped taking gives up, and says why.
+        assert!(within(Duration::from_secs(5), || interface.problem().is_some()), "a stuck write was not given up on");
+        assert!(interface.problem().unwrap().contains("taken nothing"), "{:?}", interface.problem());
+        // The cable takes bytes again: read everything it is sent.
+        let stop = Arc::new(AtomicBool::new(false));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let reader = {
+            let (stop, heard) = (stop.clone(), heard.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while !stop.load(Ordering::Relaxed) {
+                    let mut p = libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                    if unsafe { libc::poll(&mut p, 1, 20) } > 0 {
+                        let n = unsafe { libc::read(master.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                        if n > 0 {
+                            heard.lock().unwrap().extend_from_slice(&buf[..n as usize]);
+                        }
+                    }
+                }
+            })
+        };
+        // Opened again, it is sending its levels once more.
+        let sending = within(Duration::from_secs(8), || {
+            let heard = heard.lock().unwrap();
+            interface.problem().is_none() && heard.windows(7).any(|w| w == [0x7e, 6, 0x01, 0x02, 0, 200, 0])
+        });
+        stop.store(true, Ordering::Relaxed);
+        let _ = reader.join();
+        assert!(sending, "not sending again: {:?}", interface.problem());
     }
 }
