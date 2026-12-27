@@ -15,6 +15,7 @@ mod remote;
 pub(super) use gpui::{Modifiers, VisualTestContext, px};
 
 pub(super) use super::*;
+pub(super) use crate::engine::{self, Look};
 pub(super) use crate::show::Cue;
 
 pub(super) fn console(cx: &mut gpui::TestAppContext, store: Option<PathBuf>) -> (gpui::Entity<Console>, &mut VisualTestContext) {

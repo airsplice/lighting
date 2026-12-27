@@ -65,18 +65,18 @@ fn frame_timing(cx: &mut gpui::TestAppContext) {
                     keep.push(ms(s));
                     // What each tile asks for, for the first 60 channels.
                     let s = Instant::now();
-                    let _ = c.look();
+                    let _ = c.desk.look();
                     look.push(ms(s));
                     let s = Instant::now();
                     for f in c.desk.show.patch.iter().take(60) {
                         for p in c.desk.show.params(f) {
-                            let _ = c.source((f.channel, p.param));
+                            let _ = c.desk.source((f.channel, p.param));
                         }
                     }
                     source.push(ms(s));
                     let s = Instant::now();
                     for f in c.desk.show.patch.iter().take(60) {
-                        let _ = c.shown_rgb_of(f.channel);
+                        let _ = c.desk.shown_rgb_of(f.channel);
                     }
                     rgb.push(ms(s));
                     cx.notify();

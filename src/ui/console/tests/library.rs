@@ -28,10 +28,10 @@ fn a_library_fixture_is_patched_and_dimmed_with_the_shared_intensity(cx: &mut gp
     assert_eq!(view.read_with(cx, |c, _| c.desk.show.types.len()), 1, "its type is kept with the show");
     // One Intensity stands for its four dimmers.
     view.update(cx, |c, cx| {
-        c.selected = [1].into();
+        c.desk.selected = [1].into();
         cx.notify();
     });
-    assert_eq!(view.read_with(cx, |c, _| c.selected_params()), vec![Param::INTENSITY]);
+    assert_eq!(view.read_with(cx, |c, _| c.desk.selected_params()), vec![Param::INTENSITY]);
     cx.simulate_keystrokes("secondary-1");
     cx.simulate_keystrokes("f");
     view.update(cx, |c, _| c.desk.push_frame());
@@ -53,18 +53,18 @@ fn named_ranges_are_buttons_and_colors_reach_every_pixel(cx: &mut gpui::TestAppC
         show.add_fixtures(&strobe, &strobe.modes[0].name.clone(), 1, 1, Destination::Dmx { universe: 1, address: 1 }).unwrap();
         show.add_fixtures(&bar, "9 channels", 1, 2, Destination::Dmx { universe: 1, address: 20 }).unwrap();
         c.load_show(show);
-        c.selected = [1].into();
+        c.desk.selected = [1].into();
         cx.notify();
     });
     cx.run_until_parked();
-    let ranged = view.read_with(cx, |c, _| c.selected_params().into_iter().filter(|p| !c.info(*p).ranges.is_empty()).collect::<Vec<_>>());
+    let ranged = view.read_with(cx, |c, _| c.desk.selected_params().into_iter().filter(|p| !c.desk.info(*p).ranges.is_empty()).collect::<Vec<_>>());
     assert!(!ranged.is_empty(), "the gobo wheel has named ranges");
-    let range = view.read_with(cx, |c, _| c.info(ranged[0]).ranges[1].clone());
+    let range = view.read_with(cx, |c, _| c.desk.info(ranged[0]).ranges[1].clone());
     click_at(cx, format!("range {}", range.label));
-    assert!(view.read_with(cx, |c, _| c.shown_value(ranged[0]).is_some_and(|v| range.contains(v))), "the button sets a level inside its range");
+    assert!(view.read_with(cx, |c, _| c.desk.shown_value(ranged[0]).is_some_and(|v| range.contains(v))), "the button sets a level inside its range");
     // The bar: the picker colors all three pixels.
     view.update(cx, |c, cx| {
-        c.selected = [2].into();
+        c.desk.selected = [2].into();
         c.set_rgb([1.0, 0.0, 0.5], cx);
         c.set_param(Param::INTENSITY, 1.0, cx);
     });
@@ -107,7 +107,7 @@ fn a_fixture_type_made_in_the_editor_sends_osc(cx: &mut gpui::TestAppContext) {
 
     // Renamed in the editor, the cues keep its values.
     view.update(cx, |c, cx| {
-        c.selected = [1].into();
+        c.desk.selected = [1].into();
         c.set_param(Param::named("Control 2"), 0.25, cx);
     });
     cx.simulate_keystrokes("secondary-r");

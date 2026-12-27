@@ -5,7 +5,7 @@ use super::*;
 impl Console {
     pub(in crate::ui) fn select_cue(&mut self, number: CueNumber, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        self.cue_selected = Some(number);
+        self.desk.cue_selected = Some(number);
         cx.notify();
     }
 
@@ -28,11 +28,7 @@ impl Console {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
                 let _ = this.update(cx, |this, cx| {
-                    let moved = this.playing(|c| c.desk.engine.renumber_all(&mut c.desk.show));
-                    if let Some(sel) = this.cue_selected {
-                        this.cue_selected = moved.iter().find(|(from, _)| *from == sel).map_or(Some(sel), |(_, to)| Some(*to));
-                    }
-                    this.desk.set_notice(format!("Renumbered the cues 1 to {}", this.desk.show.cues.len()), false);
+                    this.desk.renumber_all();
                     this.changed(cx);
                 });
             }
@@ -41,15 +37,7 @@ impl Console {
     }
 
     pub(in crate::ui) fn delete_cue(&mut self, number: CueNumber, cx: &mut Context<Self>) {
-        self.playing(|c| {
-            let now = c.now();
-            c.desk.engine.delete(&mut c.desk.show, number, now);
-        });
-        if self.cue_selected == Some(number) {
-            self.cue_selected = None;
-            self.blind = false;
-        }
-        self.desk.set_notice(format!("Deleted cue {number}"), false);
+        self.desk.delete_cue(number);
         self.changed(cx);
     }
 }

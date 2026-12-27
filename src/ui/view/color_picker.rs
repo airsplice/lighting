@@ -30,8 +30,8 @@ impl Console {
             }
             ColorMode::Hsv => self.render_hsv(cx),
             ColorMode::Rgb => {
-                let params: Vec<Param> = self.selected_params().into_iter().filter(|p| crate::ui::console::PICKER.contains(p)).collect();
-                let hex = self.shown_rgb().map(color::to_hex).unwrap_or_default();
+                let params: Vec<Param> = self.desk.selected_params().into_iter().filter(|p| crate::ui::console::PICKER.contains(p)).collect();
+                let hex = self.desk.shown_rgb().map(color::to_hex).unwrap_or_default();
                 div()
                     .flex()
                     .flex_col()
@@ -89,7 +89,7 @@ impl Console {
         let labeled = |label: &'static str, field: Field, shown: String, cx: &mut Context<Self>| {
             div().flex().items_center().gap(px(2.)).text_xs().child(div().text_color(Theme::text_muted()).child(label)).child(self.value_el(field, shown, Theme::text(), 40., cx))
         };
-        let hex = self.shown_rgb().map(color::to_hex).unwrap_or_default();
+        let hex = self.desk.shown_rgb().map(color::to_hex).unwrap_or_default();
         div()
             .flex()
             .flex_col()

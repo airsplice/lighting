@@ -41,7 +41,7 @@ fn hue_lights_are_picked_patched_and_lit(cx: &mut gpui::TestAppContext) {
     assert!(view.read_with(cx, |c, _| c.add.lights.is_empty()));
     // Lit from the programmer like any other, under the grand master.
     view.update(cx, |c, cx| {
-        c.selected = [1, 2, 3].into();
+        c.desk.selected = [1, 2, 3].into();
         c.set_rgb([1.0, 0.0, 0.0], cx);
         c.set_param(Param::INTENSITY, 1.0, cx);
         c.desk.engine.grand_master = 0.5;

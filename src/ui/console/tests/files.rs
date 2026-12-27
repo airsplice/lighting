@@ -127,7 +127,7 @@ fn a_save_waiting_on_another_tool_fails_in_time_and_the_window_stays_alive(cx: &
     view.update(cx, |c, cx| {
         c.select_cue(CueNumber::whole(2), cx);
     });
-    assert_eq!(view.read_with(cx, |c, _| c.cue_selected), Some(CueNumber::whole(2)), "the window still answers");
+    assert_eq!(view.read_with(cx, |c, _| c.desk.cue_selected), Some(CueNumber::whole(2)), "the window still answers");
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |c, _| (c.doc.dirty, c.desk.notice.clone())), (true, None), "still waiting after 3 s");

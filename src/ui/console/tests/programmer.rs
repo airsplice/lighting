@@ -42,7 +42,7 @@ fn the_player_control_channel_has_a_button_per_mode(cx: &mut gpui::TestAppContex
         let mut show = Show::demo();
         crate::show::add(&mut show, crate::show::library::PLAYER, 1, 30, 1, 1);
         c.load_show(show);
-        c.selected = [30].into();
+        c.desk.selected = [30].into();
         cx.notify();
     });
     cx.run_until_parked();

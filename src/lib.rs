@@ -2,6 +2,7 @@
 //! DMX over Art-Net and sACN, OSC, MIDI Show Control and Philips Hue, and
 //! taking GO and the rest of playback over OSC.
 
+pub mod color;
 pub mod desk;
 pub mod engine;
 pub mod kept;

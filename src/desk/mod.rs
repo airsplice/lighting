@@ -11,9 +11,14 @@
 //! `tick` does that thread's step, and the packets it would send can be
 //! read back from the output.
 
+mod programmer;
+
+use std::collections::BTreeSet;
 use std::time::Instant;
 
-use crate::engine::Engine;
+pub use programmer::{PICKER, SHARED};
+
+use crate::engine::{Engine, Key, Look, Source};
 use crate::output::Output;
 use crate::playback::{self, Playback};
 use crate::show::{CueNumber, Show, Watched};
@@ -32,6 +37,14 @@ pub struct Desk {
     news: bool,
     /// The message for the status bar: what a cue sent, or what went wrong.
     pub notice: Option<(String, bool)>,
+    /// The channels selected, which the programmer sets.
+    pub selected: BTreeSet<u32>,
+    /// The cue open in the cue editor: what Record goes after and Update
+    /// adds to.
+    pub cue_selected: Option<CueNumber>,
+    /// Editing the cue open in the cue editor without playing it: the
+    /// channels show its look, and what is set goes into it.
+    pub blind: bool,
     epoch: Instant,
     /// The time, in place of the clock (tests).
     pub fake_now: Option<f64>,
@@ -41,7 +54,7 @@ impl Desk {
     /// A desk with an empty show, sending through `output`. With a DMX
     /// thread, that thread keeps playback's time from here on.
     pub fn new(output: Output) -> Self {
-        let desk = Desk { show: Watched::default(), engine: Engine::new(), output, playback: Playback::new(), holding: 0, news: false, notice: None, epoch: Instant::now(), fake_now: None };
+        let desk = Desk { show: Watched::default(), engine: Engine::new(), output, playback: Playback::new(), holding: 0, news: false, notice: None, selected: BTreeSet::new(), cue_selected: None, blind: false, epoch: Instant::now(), fake_now: None };
         if desk.output.has_thread() {
             let (playback, epoch) = (desk.playback.clone(), desk.epoch);
             desk.output.drive(move |wire| playback.step(|| epoch.elapsed().as_secs_f64(), wire));
@@ -54,8 +67,11 @@ impl Desk {
         self.fake_now.unwrap_or_else(|| self.epoch.elapsed().as_secs_f64())
     }
 
-    /// Put a show in place, with nothing active.
+    /// Put a show in place, with nothing active, selected or open.
     pub fn load_show(&mut self, show: Show) {
+        self.selected.clear();
+        self.cue_selected = None;
+        self.blind = false;
         // The new show's OSC and MIDI fixtures are sent their values afresh.
         self.output.forget_fixtures();
         self.playing(|d| {
@@ -170,6 +186,152 @@ impl Desk {
             let now = d.now();
             d.engine.release(&d.show, now);
         });
+    }
+
+    /// The cue being edited blind.
+    pub fn blind_cue(&self) -> Option<CueNumber> {
+        self.cue_selected.filter(|n| self.blind && self.show.cues.iter().any(|c| c.number == *n))
+    }
+
+    /// The look the channels show: the cue being edited blind, or the stage.
+    pub fn look(&self) -> Look {
+        match self.blind_cue() {
+            Some(n) => self.engine.tracked_at(&self.show, n),
+            None => self.engine.look(&self.show, self.now()),
+        }
+    }
+
+    /// Where a parameter's value comes from, for coloring: in the cue being
+    /// edited blind, or on stage.
+    pub fn source(&self, key: Key) -> Source {
+        match self.blind_cue() {
+            Some(n) => self.engine.cue_source(&self.show, key, n),
+            None => self.engine.source(&self.show, key),
+        }
+    }
+
+    /// Edit the cue open in the cue editor blind, or stop. Why not, if
+    /// there is no cue open.
+    pub fn toggle_blind(&mut self) -> Result<bool, &'static str> {
+        if self.blind {
+            self.blind = false;
+        } else if self.cue_selected.is_some() {
+            self.blind = true;
+        } else {
+            return Err("Click a cue first to edit it blind");
+        }
+        Ok(self.blind)
+    }
+
+    /// Record and Update do nothing while a cue is edited blind: what is
+    /// set already goes into it. Whether one is, said so.
+    fn refused_blind(&mut self) -> bool {
+        let Some(n) = self.blind_cue() else { return false };
+        self.set_notice(format!("Editing cue {n} blind: changes are already in it"), false);
+        true
+    }
+
+    /// Record: a new cue from the stage, after the cue open in the cue
+    /// editor or else the active one, then open. Whether the show changed.
+    pub fn record(&mut self) -> bool {
+        if self.refused_blind() {
+            return false;
+        }
+        let after = self.cue_selected.filter(|n| self.show.cues.iter().any(|c| c.number == *n));
+        match self.playing(|d| {
+            let now = d.now();
+            d.engine.record(&mut d.show, after, now)
+        }) {
+            Ok(n) => {
+                self.cue_selected = Some(n);
+                self.set_notice(self.stored_notice("Recorded", n), false);
+            }
+            Err(e) => self.set_notice(e.to_string(), true),
+        }
+        true
+    }
+
+    /// The cue Update adds to: the one open in the cue editor, or else
+    /// the active one.
+    pub fn update_target(&self) -> Option<CueNumber> {
+        self.cue_selected.filter(|n| self.show.cues.iter().any(|c| c.number == *n)).or(self.engine.active())
+    }
+
+    /// Update: what is set goes into `update_target`. Whether the show changed.
+    pub fn update(&mut self) -> bool {
+        if self.refused_blind() {
+            return false;
+        }
+        let target = self.update_target();
+        match self.playing(|d| {
+            let now = d.now();
+            d.engine.update(&mut d.show, target, now)
+        }) {
+            Ok(n) => self.set_notice(self.stored_notice("Updated", n), false),
+            Err(e) => self.set_notice(e.to_string(), true),
+        }
+        true
+    }
+
+    /// What Record or Update says: whether what was set is still on stage.
+    fn stored_notice(&self, what: &str, n: CueNumber) -> String {
+        if self.engine.programmer.is_empty() {
+            format!("{what} cue {n}")
+        } else {
+            format!("{what} cue {n}. What you set stays on stage until you Clear.")
+        }
+    }
+
+    pub fn clear_programmer(&mut self) {
+        self.engine.programmer.clear();
+        self.push_frame();
+    }
+
+    pub fn set_blackout(&mut self, on: bool) {
+        self.playing(|d| d.engine.blackout = on);
+    }
+
+    pub fn set_master(&mut self, level: f32) {
+        self.playing(|d| d.engine.grand_master = level.clamp(0.0, 1.0));
+    }
+
+    /// Delete cue `number`; one open in the cue editor is closed.
+    pub fn delete_cue(&mut self, number: CueNumber) {
+        self.playing(|d| {
+            let now = d.now();
+            d.engine.delete(&mut d.show, number, now);
+        });
+        if self.cue_selected == Some(number) {
+            self.cue_selected = None;
+            self.blind = false;
+        }
+        self.set_notice(format!("Deleted cue {number}"), false);
+    }
+
+    /// Number every cue 1, 2, 3 and on; the cue open stays open.
+    pub fn renumber_all(&mut self) {
+        let moved = self.playing(|d| d.engine.renumber_all(&mut d.show));
+        if let Some(sel) = self.cue_selected {
+            self.cue_selected = moved.iter().find(|(from, _)| *from == sel).map_or(Some(sel), |(_, to)| Some(*to));
+        }
+        self.set_notice(format!("Renumbered the cues 1 to {}", self.show.cues.len()), false);
+    }
+
+    /// Give the cue open in the cue editor the number `to`.
+    pub fn renumber_open_cue(&mut self, to: CueNumber) -> Result<(), String> {
+        let Some(from) = self.cue_selected else { return Ok(()) };
+        self.playing(|d| {
+            let now = d.now();
+            d.engine.renumber(&mut d.show, from, to, now)
+        })
+        .map_err(|e| e.to_string())?;
+        self.cue_selected = Some(to);
+        Ok(())
+    }
+
+    /// Select every patched channel.
+    pub fn select_all(&mut self) {
+        self.selected = self.show.patch.iter().map(|f| f.channel).collect();
     }
 
     /// Say that a file kept from last time was set aside, after any other

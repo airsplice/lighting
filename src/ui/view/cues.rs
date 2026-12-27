@@ -74,7 +74,7 @@ impl Console {
         let number = cue.number;
         let is_active = active == Some(number);
         let is_pending = pending == Some(number);
-        let selected = self.cue_selected == Some(number);
+        let selected = self.desk.cue_selected == Some(number);
         let triggers = !cue.osc.trim().is_empty() || !cue.msc.trim().is_empty();
         div()
             .id(("cue", ix))
@@ -113,7 +113,7 @@ impl Console {
     }
 
     pub(super) fn render_cue_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let number = self.cue_selected?;
+        let number = self.desk.cue_selected?;
         self.desk.show.cues.iter().find(|c| c.number == number)?;
         let row = |label: &str, field: Field, placeholder: &str, cx: &mut Context<Self>| {
             div()
@@ -143,7 +143,7 @@ impl Console {
                                 .flex()
                                 .gap(px(4.))
                                 .child(
-                                    button("cue-blind", if self.blind { "Done" } else { "Edit blind" }, Some(Icon::Sliders), if self.blind { Tone::Primary } else { Tone::Plain }, true)
+                                    button("cue-blind", if self.desk.blind { "Done" } else { "Edit blind" }, Some(Icon::Sliders), if self.desk.blind { Tone::Primary } else { Tone::Plain }, true)
                                         .debug_selector(|| "blind".into())
                                         .on_click(cx.listener(|this, _, window, cx| this.toggle_blind(&Blind, window, cx))),
                                 )
@@ -151,8 +151,8 @@ impl Console {
                                 .child(icon_button("cue-delete", Icon::Trash, false, cx.listener(move |this, _, _, cx| this.delete_cue(number, cx))))
                                 .child(icon_button("cue-close", Icon::Close, false, cx.listener(|this, _, _, cx| {
                                     this.commit_editing(cx);
-                                    this.cue_selected = None;
-                                    this.blind = false;
+                                    this.desk.cue_selected = None;
+                                    this.desk.blind = false;
                                     cx.notify();
                                 }))),
                         ),

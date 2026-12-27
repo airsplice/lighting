@@ -51,7 +51,7 @@ pub use document::Document;
 pub use field::{EditorField, Editing, Field, Typed};
 pub use hue::Bridges;
 pub use patch::{AddForm, Menu, TypeEditor, mode_label};
-pub use programmer::{PICKER, SHARED};
+pub use crate::desk::{PICKER, SHARED};
 pub use pointer::{Drag, PadGrab, Pointer};
 pub use selection::ColorMode;
 pub use settings::SettingsTab;
@@ -60,7 +60,7 @@ pub use stage::Remembered;
 use super::color;
 use super::widgets::BoundsCell;
 use crate::desk::Desk;
-use crate::engine::{self, Engine, Key, Look};
+use crate::engine::Engine;
 use crate::output::Output;
 use crate::show::library::Library;
 use crate::show::{self, CueNumber, MscFormat, Param, Protocol, Show};
@@ -135,9 +135,6 @@ pub struct Console {
     pub(super) doc: Document,
     pub(super) focus: FocusHandle,
     pub(super) view: View,
-    pub(super) selected: BTreeSet<u32>,
-    /// The cue shown in the cue editor.
-    pub(super) cue_selected: Option<CueNumber>,
     pub(super) editing: Option<Editing>,
     /// The field whose last typed value was refused.
     pub(super) invalid: Option<Field>,
@@ -146,9 +143,6 @@ pub struct Console {
     pub(super) color_mode: ColorMode,
     /// The picker's last hue, kept for greys and black, which have none.
     pub(super) hue: f32,
-    /// Editing the cue open in the cue editor without playing it: the
-    /// channels show its look, and what is set goes into it.
-    pub(super) blind: bool,
     pub(super) settings_open: bool,
     pub(super) settings_tab: SettingsTab,
     pub(super) add: AddForm,
@@ -226,14 +220,11 @@ impl Console {
             doc,
             focus,
             view: View::Live,
-            selected: BTreeSet::new(),
-            cue_selected: None,
             editing: None,
             invalid: None,
             pointer: Pointer::default(),
             color_mode: ColorMode::Swatches,
             hue: 0.0,
-            blind: false,
             settings_open: false,
             settings_tab: SettingsTab::default(),
             add: AddForm::default(),
@@ -274,9 +265,6 @@ impl Console {
     /// Put a show in place, with nothing active and nothing set.
     fn load_show(&mut self, show: Show) {
         self.desk.load_show(show);
-        self.selected.clear();
-        self.cue_selected = None;
-        self.blind = false;
         self.editing = None;
         self.editor = None;
         self.menu = None;
@@ -357,14 +345,6 @@ impl Console {
     /// The key that runs `action`, for hints.
     pub(super) fn key_for(window: &Window, action: &dyn gpui::Action) -> String {
         window.keystroke_text_for(action)
-    }
-
-    /// Where each selected parameter's value comes from, for coloring.
-    pub(super) fn source(&self, key: Key) -> crate::engine::Source {
-        match self.blind_cue() {
-            Some(n) => self.desk.engine.cue_source(&self.desk.show, key, n),
-            None => self.desk.engine.source(&self.desk.show, key),
-        }
     }
 }
 

@@ -44,7 +44,7 @@ fn a_cue_is_named_and_timed_by_typing(cx: &mut gpui::TestAppContext) {
     cx.simulate_keystrokes("backspace 9 enter");
     let numbers = view.read_with(cx, |c, _| c.desk.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>());
     assert_eq!(numbers, ["1", "3", "9"]);
-    assert_eq!(view.read_with(cx, |c, _| c.cue_selected), Some(CueNumber::whole(9)));
+    assert_eq!(view.read_with(cx, |c, _| c.desk.cue_selected), Some(CueNumber::whole(9)));
 }
 
 #[gpui::test]
@@ -55,7 +55,7 @@ fn renumbering_the_cues_asks_first(cx: &mut gpui::TestAppContext) {
         show.cues[1].number = CueNumber::parse("1.5").unwrap();
         show.cues[2].number = CueNumber::whole(8);
         c.load_show(show);
-        c.cue_selected = Some(CueNumber::whole(8));
+        c.desk.cue_selected = Some(CueNumber::whole(8));
         cx.notify();
     });
     click(cx, "renumber", Modifiers::none());
@@ -68,7 +68,7 @@ fn renumbering_the_cues_asks_first(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     view.read_with(cx, |c, _| {
         assert_eq!(c.desk.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>(), ["1", "2", "3"]);
-        assert_eq!(c.cue_selected, Some(CueNumber::whole(3)), "the open cue follows");
+        assert_eq!(c.desk.cue_selected, Some(CueNumber::whole(3)), "the open cue follows");
     });
     // Already 1 to 3: nothing to ask.
     click(cx, "renumber", Modifiers::none());
@@ -86,9 +86,9 @@ fn a_cue_is_edited_blind_without_playing_it(cx: &mut gpui::TestAppContext) {
     // Open cue 2 and edit it blind: the channels show its look.
     click(cx, "cue 2", Modifiers::none());
     click(cx, "blind", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.blind_cue()), Some(CueNumber::whole(2)));
+    assert_eq!(view.read_with(cx, |c, _| c.desk.blind_cue()), Some(CueNumber::whole(2)));
     click(cx, "tile 4", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.shown_value(Param::INTENSITY)), Some(0.6), "cue 2's back light");
+    assert_eq!(view.read_with(cx, |c, _| c.desk.shown_value(Param::INTENSITY)), Some(0.6), "cue 2's back light");
     // What is set goes into cue 2; nothing changes on stage.
     cx.simulate_keystrokes("3 0 enter");
     click(cx, "tile 11", Modifiers::none());
@@ -105,20 +105,20 @@ fn a_cue_is_edited_blind_without_playing_it(cx: &mut gpui::TestAppContext) {
     assert_eq!(view.read_with(cx, |c, _| engine::tracked(&c.desk.show, Some(CueNumber::whole(3)))[&(4, Param::INTENSITY)]), 0.0);
     // Another cue opened while blind is edited blind too.
     click(cx, "cue 3", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.blind_cue()), Some(CueNumber::whole(3)));
+    assert_eq!(view.read_with(cx, |c, _| c.desk.blind_cue()), Some(CueNumber::whole(3)));
     // Record and Update say the changes are in already.
     cx.simulate_keystrokes("secondary-r");
     assert_eq!(view.read_with(cx, |c, _| c.desk.show.cues.len()), 3);
     // Done: back to the stage.
     cx.simulate_keystrokes("secondary-b");
-    assert_eq!(view.read_with(cx, |c, _| (c.blind, c.shown_value(Param::INTENSITY))), (false, Some(0.5)), "wash 1 on stage in cue 1");
+    assert_eq!(view.read_with(cx, |c, _| (c.desk.blind, c.desk.shown_value(Param::INTENSITY))), (false, Some(0.5)), "wash 1 on stage in cue 1");
     // Blind needs a cue open.
     view.update(cx, |c, cx| {
-        c.cue_selected = None;
+        c.desk.cue_selected = None;
         cx.notify();
     });
     cx.simulate_keystrokes("secondary-b");
-    assert!(!view.read_with(cx, |c, _| c.blind));
+    assert!(!view.read_with(cx, |c, _| c.desk.blind));
 }
 
 #[gpui::test]
@@ -134,5 +134,5 @@ fn a_long_cue_list_draws_only_the_rows_in_sight(cx: &mut gpui::TestAppContext) {
     assert!(cx.debug_bounds("cue 1").is_some(), "the first cues are in sight");
     assert!(cx.debug_bounds("cue 1500").is_none(), "one far down is not made");
     click(cx, "cue 3", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.cue_selected), Some(CueNumber::whole(3)));
+    assert_eq!(view.read_with(cx, |c, _| c.desk.cue_selected), Some(CueNumber::whole(3)));
 }

@@ -26,7 +26,7 @@ fn go_and_back_run_the_cues_from_the_keyboard_and_the_go_button(cx: &mut gpui::T
     // Double-clicking a cue goes to it.
     cx.run_until_parked();
     click(cx, "cue 3", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.cue_selected), Some(CueNumber::whole(3)), "one click selects");
+    assert_eq!(view.read_with(cx, |c, _| c.desk.cue_selected), Some(CueNumber::whole(3)), "one click selects");
     view.update(cx, |c, cx| c.go_to(CueNumber::whole(3), cx));
     assert_eq!(view.read_with(cx, |c, _| c.desk.engine.active()), Some(CueNumber::whole(3)));
     cx.simulate_keystrokes("space");
@@ -99,7 +99,7 @@ fn master_and_blackout_scale_intensity_only(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, None);
     with_demo(&view, cx);
     view.update(cx, |c, cx| {
-        c.selected = [1, 21].into();
+        c.desk.selected = [1, 21].into();
         c.set_param(Param::INTENSITY, 1.0, cx);
         c.set_param(Param::PAN, 1.0, cx);
         c.set_master(0.5, cx);
@@ -119,7 +119,7 @@ fn set_levels_by_hand_and_record_them_as_a_cue(cx: &mut gpui::TestAppContext) {
     // Select a wash by clicking its tile, add a second with shift.
     click(cx, "tile 11", Modifiers::none());
     click(cx, "tile 12", Modifiers::shift());
-    assert_eq!(view.read_with(cx, |c, _| c.selected.iter().copied().collect::<Vec<_>>()), [11, 12]);
+    assert_eq!(view.read_with(cx, |c, _| c.desk.selected.iter().copied().collect::<Vec<_>>()), [11, 12]);
     cx.simulate_keystrokes("f");
     click(cx, "swatch Blue", Modifiers::none());
     let manual = view.read_with(cx, |c, _| c.desk.engine.programmer.len());
@@ -131,12 +131,12 @@ fn set_levels_by_hand_and_record_them_as_a_cue(cx: &mut gpui::TestAppContext) {
         assert_eq!(c.desk.engine.active(), Some(CueNumber::whole(4)), "after cue 3, the active one");
         assert!(c.desk.engine.programmer.is_empty());
         assert_eq!(c.desk.show.cues.last().unwrap().moves[&11][&Param::BLUE], 1.0);
-        assert_eq!(c.cue_selected, Some(CueNumber::whole(4)), "the new cue is ready to name");
+        assert_eq!(c.desk.cue_selected, Some(CueNumber::whole(4)), "the new cue is ready to name");
     });
     assert_eq!(dmx(&view, cx, 123), 255, "the stage did not change");
     // Escape deselects; Full then does nothing.
     cx.simulate_keystrokes("escape f");
-    assert!(view.read_with(cx, |c, _| c.selected.is_empty() && c.desk.engine.programmer.is_empty()));
+    assert!(view.read_with(cx, |c, _| c.desk.selected.is_empty() && c.desk.engine.programmer.is_empty()));
     // Update adds to the active cue.
     click(cx, "tile 1", Modifiers::none());
     cx.simulate_keystrokes("o secondary-u");
@@ -154,7 +154,7 @@ fn record_goes_after_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext) {
     view.read_with(cx, |c, _| {
         assert_eq!(c.desk.show.cues.iter().map(|q| q.number.to_string()).collect::<Vec<_>>(), ["1", "2", "2.5", "3"]);
         assert_eq!(c.desk.show.cues[2].moves[&1][&Param::INTENSITY], 0.4);
-        assert_eq!(c.cue_selected.map(|n| n.to_string()), Some("2.5".into()), "the new cue is open");
+        assert_eq!(c.desk.cue_selected.map(|n| n.to_string()), Some("2.5".into()), "the new cue is open");
         assert_eq!(c.desk.engine.active(), None, "nothing went on stage");
     });
     assert_eq!(dmx(&view, cx, 101), 102, "what was set is still on stage");
@@ -189,7 +189,7 @@ fn channels_are_added_to_the_cue_open_on_the_left(cx: &mut gpui::TestAppContext)
     });
     // With no cue open, Update adds to the active one.
     view.update(cx, |c, cx| {
-        c.cue_selected = None;
+        c.desk.cue_selected = None;
         cx.notify();
     });
     cx.simulate_keystrokes("secondary-backspace");
@@ -211,7 +211,7 @@ fn the_stage_is_as_it_was_left_at_the_next_launch_unless_set_to_start_dark(cx: &
             c.changed(cx);
             c.desk.engine.go(&c.desk.show, 0.0);
             c.desk.engine.go(&c.desk.show, 0.0);
-            c.selected = [1].into();
+            c.desk.selected = [1].into();
             c.set_param(Param::INTENSITY, 0.25, cx);
             c.desk.engine.grand_master = 0.5;
             c.desk.engine.blackout = true;
@@ -300,5 +300,5 @@ fn a_big_rig_draws_only_the_tiles_in_view_and_a_fade_0_cue_is_on_the_wire_in_one
     // (The test window keeps the bounds of tiles drawn earlier, so only the new ones are checked.)
     assert!(last.contains(&2000), "the last tile is drawn once scrolled to");
     click(cx, "tile 2000", Modifiers::none());
-    assert_eq!(view.read_with(cx, |c, _| c.selected.iter().copied().collect::<Vec<_>>()), [2000]);
+    assert_eq!(view.read_with(cx, |c, _| c.desk.selected.iter().copied().collect::<Vec<_>>()), [2000]);
 }

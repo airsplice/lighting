@@ -253,7 +253,7 @@ impl Console {
 
     pub(in crate::ui) fn remove_fixture(&mut self, channel: u32, cx: &mut Context<Self>) {
         self.desk.show.remove_fixture(channel);
-        self.selected.remove(&channel);
+        self.desk.selected.remove(&channel);
         self.desk.engine.programmer.retain(|(c, _), _| *c != channel);
         self.reset_add_form();
         self.changed(cx);

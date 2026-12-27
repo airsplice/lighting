@@ -87,8 +87,8 @@ fn every_view_draws(cx: &mut gpui::TestAppContext) {
         crate::show::add(&mut show, crate::show::library::PLAYER, 1, 101, 2, 1);
         show.cues.push(Cue { number: CueNumber::whole(4), label: "A very long label that will not fit in the cue list at all".into(), follow: Some(2.0), ..Cue::default() });
         c.load_show(show);
-        c.selected = [1, 11, 21, 101].into();
-        c.cue_selected = Some(CueNumber::whole(4));
+        c.desk.selected = [1, 11, 21, 101].into();
+        c.desk.cue_selected = Some(CueNumber::whole(4));
         cx.notify();
     });
     cx.simulate_keystrokes("space");

@@ -5,7 +5,7 @@ use super::*;
 impl Console {
     /// The text a field holds when not being typed in.
     pub(in crate::ui) fn field_text(&self, field: Field) -> String {
-        let cue = self.cue_selected.and_then(|n| self.desk.show.cues.iter().find(|c| c.number == n));
+        let cue = self.desk.cue_selected.and_then(|n| self.desk.show.cues.iter().find(|c| c.number == n));
         let fixture = |c: u32| self.desk.show.fixture(c);
         let secs = |s: f64| {
             let t = format!("{s:.2}");
@@ -50,8 +50,8 @@ impl Console {
             Field::MscDevice => self.desk.show.output.msc_device.to_string(),
             Field::HueHost => self.bridges.host.clone(),
             Field::RemotePort => self.remote.settings.osc_port.to_string(),
-            Field::Param(p) => self.shown_value(p).map(|v| self.info(p).typed(v)).unwrap_or_default(),
-            Field::Hex => self.shown_rgb().map(color::to_hex).unwrap_or_default(),
+            Field::Param(p) => self.desk.shown_value(p).map(|v| self.desk.info(p).typed(v)).unwrap_or_default(),
+            Field::Hex => self.desk.shown_rgb().map(color::to_hex).unwrap_or_default(),
             Field::Hue => format!("{}", self.shown_hsv()[0].round() as u32 % 360),
             Field::Saturation => format!("{}", (self.shown_hsv()[1] * 100.0).round() as u32),
             Field::Brightness => format!("{}", (self.shown_hsv()[2] * 100.0).round() as u32),
@@ -85,7 +85,7 @@ impl Console {
             if let Some(d) = digit
                 && self.view == View::Live
                 && !self.settings_open
-                && self.selected_params().contains(&Param::INTENSITY)
+                && self.desk.selected_params().contains(&Param::INTENSITY)
             {
                 self.editing = Some(Editing::typed(Field::Param(Param::INTENSITY), d));
                 cx.stop_propagation();
@@ -170,18 +170,14 @@ impl Console {
                 _ => Err("a time in seconds, 0 to 3600".into()),
             }
         };
-        let cue_number = self.cue_selected;
+        let cue_number = self.desk.cue_selected;
         let cue = |show: &mut Show| cue_number.and_then(|n| show.cues.iter().position(|c| c.number == n));
         match field {
             Field::CueNumber => {
-                let (Some(from), Some(to)) = (cue_number, CueNumber::parse(text)) else {
+                let (Some(_), Some(to)) = (cue_number, CueNumber::parse(text)) else {
                     return Err(format!("not a cue number: {text}"));
                 };
-                self.playing(|c| {
-                    let now = c.now();
-                    c.desk.engine.renumber(&mut c.desk.show, from, to, now)
-                }).map_err(|e| e.to_string())?;
-                self.cue_selected = Some(to);
+                self.desk.renumber_open_cue(to)?;
             }
             Field::CueLabel | Field::CueFade | Field::CueFollow | Field::CueOsc | Field::CueMsc => {
                 let Some(ix) = cue(&mut self.desk.show) else { return Ok(()) };
@@ -272,7 +268,7 @@ impl Console {
                 self.set_remote_port(port);
             }
             Field::Param(p) => {
-                let info = self.info(p);
+                let info = self.desk.info(p);
                 let v = info.parse_typed(text).ok_or_else(|| info.typed_range())?;
                 self.program(p, v);
             }
