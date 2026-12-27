@@ -54,12 +54,12 @@ dependencies = [
 [[package]]
 name = "airsplice-dmx"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.2.1#147c572ea0d1f279db2eb3d225e6fddcee1ffda6"
 
 [[package]]
 name = "airsplice-file"
-version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+version = "0.2.1"
+source = "git+https://github.com/airsplice/common?tag=v0.2.1#147c572ea0d1f279db2eb3d225e6fddcee1ffda6"
 dependencies = [
  "airsplice-memory",
  "serde",
@@ -70,7 +70,7 @@ dependencies = [
 [[package]]
 name = "airsplice-fixture"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.2.1#147c572ea0d1f279db2eb3d225e6fddcee1ffda6"
 dependencies = [
  "miniz_oxide 0.8.9",
  "roxmltree",
@@ -111,12 +111,12 @@ dependencies = [
 [[package]]
 name = "airsplice-memory"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.2.1#147c572ea0d1f279db2eb3d225e6fddcee1ffda6"
 
 [[package]]
 name = "airsplice-midi"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.2.1#147c572ea0d1f279db2eb3d225e6fddcee1ffda6"
 dependencies = [
  "alsa",
  "core-foundation-sys",
@@ -128,7 +128,7 @@ dependencies = [
 [[package]]
 name = "airsplice-remote"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.2.1#147c572ea0d1f279db2eb3d225e6fddcee1ffda6"
 dependencies = [
  "rosc",
 ]
@@ -136,7 +136,7 @@ dependencies = [
 [[package]]
 name = "airsplice-ui"
 version = "0.2.0"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.2.1#147c572ea0d1f279db2eb3d225e6fddcee1ffda6"
 dependencies = [
  "anyhow",
  "gpui",
@@ -7351,7 +7351,7 @@ dependencies = [
 [[package]]
 name = "xattr"
 version = "0.2.3"
-source = "git+https://github.com/airsplice/common?tag=v0.2.0#bb39bffb2d51594ef10293dfb834ce98176ad6e7"
+source = "git+https://github.com/airsplice/common?tag=v0.2.1#147c572ea0d1f279db2eb3d225e6fddcee1ffda6"
 dependencies = [
  "libc",
 ]
