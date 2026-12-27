@@ -6,7 +6,7 @@
 //! show names its bridge and lights, and plays on any computer paired with
 //! that bridge.
 
-use airsplice_file::store::{Loaded, Reason, Store};
+use airsplice_file::store::{Loaded, Store};
 use airsplice_fixture::Destination;
 use serde::{Deserialize, Serialize};
 
@@ -20,9 +20,6 @@ use crate::show::library;
 pub struct Bridges {
     /// Where they are kept; none in tests that keep nothing.
     store: Option<Store>,
-    /// A file that could not be read could not be set aside either: it is
-    /// still there, and is not written over.
-    in_the_way: bool,
     /// Why the bridges kept last time were not used, for the notice.
     pub problem: Option<String>,
     pub paired: Vec<Bridge>,
@@ -44,27 +41,23 @@ struct Kept {
     bridges: Vec<Bridge>,
 }
 
-/// The same, as it is written. The version is written here and not by the
-/// store, which cannot make a file private: see `Bridges::keep`.
+/// The same, as it is written.
 #[derive(Serialize)]
-struct Written<'a> {
-    version: u64,
+struct Keeping<'a> {
     bridges: &'a [Bridge],
 }
 
 /// The bridges kept in `store`. Before kept files named their version this
-/// one was a bare list of bridges, which the store, reading objects only,
-/// would set aside: that is read here, and written back as an object the
-/// next time the bridges are kept.
+/// one was a bare list of bridges: the store hands that over as version 1
+/// like any other, and it is written back as an object the next time the
+/// bridges are kept.
 fn read(store: &Store) -> Loaded<Vec<Bridge>> {
-    let list = std::fs::read(store.path()).ok().filter(|bytes| bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'['));
-    match list {
-        Some(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(paired) => Loaded::Read(paired),
-            Err(e) => Loaded::SetAside(store.set_aside(Reason::Unreadable(e.to_string()))),
-        },
-        None => store.load_with(|_, bytes| serde_json::from_slice::<Kept>(bytes).map(|kept| kept.bridges).map_err(|e| e.to_string())),
-    }
+    store.load_with(|_, bytes| {
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
+            return serde_json::from_slice(bytes).map_err(|e| e.to_string());
+        }
+        serde_json::from_slice::<Kept>(bytes).map(|kept| kept.bridges).map_err(|e| e.to_string())
+    })
 }
 
 impl Bridges {
@@ -72,43 +65,24 @@ impl Bridges {
     /// be read, or that a newer version wrote, is set aside with its keys,
     /// not taken as no bridges and written over at the next pairing.
     pub fn open(store: Option<&Path>) -> Self {
-        let store = store.and_then(Path::parent).map(|d| Store::new(d.join("hue.json"), kept::VERSION));
-        let (paired, in_the_way, problem) = match store.as_ref().map(read) {
-            Some(Loaded::Read(paired)) => (paired, false, None),
-            Some(Loaded::Missing) | None => (Vec::new(), false, None),
+        let store = store.and_then(Path::parent).map(|d| Store::new(d.join("hue.json"), kept::VERSION).private());
+        let (paired, problem) = match store.as_ref().map(read) {
+            Some(Loaded::Read(paired)) => (paired, None),
+            Some(Loaded::Missing) | None => (Vec::new(), None),
             Some(Loaded::SetAside(aside)) => {
                 let notice = aside.notice("The list of paired Hue bridges");
                 log::warn!("{notice}");
-                (Vec::new(), aside.aside.is_none(), Some(notice))
+                (Vec::new(), Some(notice))
             }
         };
-        Bridges { store, paired, in_the_way, problem, ..Bridges::default() }
+        Bridges { store, paired, problem, ..Bridges::default() }
     }
 
-    /// Written here and not by the store: the file holds the bridges'
-    /// keys, so it and its temporary file are made readable by this user
-    /// alone, which the store has no way to ask for.
+    /// The file holds the bridges' keys, so its store is a private one:
+    /// it and its temporary file are readable by this user alone.
     fn keep(&self) -> Result<(), String> {
-        use std::io::Write;
-        let Some(path) = self.store.as_ref().map(Store::path) else { return Ok(()) };
-        if self.in_the_way && path.exists() {
-            return Err(format!("{} could not be read and could not be moved aside; it is not written over", path.display()));
-        }
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = path.with_extension("tmp");
-            // Left from a crash, it could be readable by others.
-            let _ = std::fs::remove_file(&tmp);
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            options.open(&tmp)?.write_all(&serde_json::to_vec_pretty(&Written { version: kept::VERSION, bridges: &self.paired })?)?;
-            std::fs::rename(&tmp, path)
-        };
-        write().map_err(|e| format!("{}: {e}", path.display()))
+        let Some(store) = &self.store else { return Ok(()) };
+        store.save(&Keeping { bridges: &self.paired }).map_err(|e| format!("{}: {e}", store.path().display()))
     }
 
     /// Keep `bridge`, in place of what was known of it. Paired again, it

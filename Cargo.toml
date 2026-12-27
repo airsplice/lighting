@@ -22,17 +22,17 @@ dirs = "7.0.0"
 # Lists the network interfaces, so Art-Net is broadcast on each one.
 if-addrs = "0.15.0"
 # Art-Net and sACN packets (airsplice-common).
-airsplice-dmx = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-dmx = { git = "https://github.com/airsplice/common", tag = "v0.2.1" }
 # Shows are saved in .airsplice files, the documents Airsplice tools share,
 # under a `lighting` section.
-airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.2.1" }
 # The palette, icons and small components the apps share, and the allocator
 # setting.
-airsplice-ui = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
-airsplice-memory = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-ui = { git = "https://github.com/airsplice/common", tag = "v0.2.1" }
+airsplice-memory = { git = "https://github.com/airsplice/common", tag = "v0.2.1" }
 # Fixture types (DMX, OSC, MIDI and Hue modes), the Open Fixture Library and
 # GDTF import.
-airsplice-fixture = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-fixture = { git = "https://github.com/airsplice/common", tag = "v0.2.1" }
 serde_norway = "0.9.42"
 # HTTPS to Philips Hue bridges, with the TLS library GPUI already brings.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -40,8 +40,8 @@ ring = "0.17"
 # OSC and MIDI Show Control written, and Lighting's own OSC remote read
 # (airsplice-remote); MIDI out through CoreMIDI, the ALSA sequencer and
 # WinMM (airsplice-midi).
-airsplice-remote = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
-airsplice-midi = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+airsplice-remote = { git = "https://github.com/airsplice/common", tag = "v0.2.1" }
+airsplice-midi = { git = "https://github.com/airsplice/common", tag = "v0.2.1" }
 
 # USB DMX interfaces through termios.
 [target.'cfg(unix)'.dependencies]
@@ -76,4 +76,4 @@ lto = "thin"
 [patch.crates-io]
 # xattr (via GPUI) no longer builds on Linux with current libc; this uses
 # airsplice-common's patched copy, as the other Airsplice tools do.
-xattr = { git = "https://github.com/airsplice/common", tag = "v0.2.0" }
+xattr = { git = "https://github.com/airsplice/common", tag = "v0.2.1" }

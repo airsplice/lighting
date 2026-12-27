@@ -141,9 +141,9 @@ aside as `<name>.rejected.json` and its notice goes to the status bar
 (`Console::report`). A write is made to a temporary file, synced and
 renamed, on a `kept::Keeper` thread that writes the newest document only;
 `sacn.json` is written once, at the first launch, before the window
-opens. `hue.json` is read through the store (and, as the bare list it was
-before, by `hue::read`), but written by `Bridges::keep`, because the store
-cannot make a file readable by this user alone. The fixture types in
+opens. `hue.json` holds the bridges' keys, so its store is a private one: the
+file is readable by this user alone. The bare list it was before is still
+read (`hue::read`). The fixture types in
 `fixtures/` are not kept this way: each is a fixture type as
 airsplice-fixture reads it, which keeps keys it does not know, so a
 `version` key there would be the type's own.
