@@ -43,7 +43,7 @@ fn a_library_fixture_is_patched_and_dimmed_with_the_shared_intensity(cx: &mut gp
 }
 
 #[gpui::test]
-fn named_ranges_are_buttons_and_colors_reach_every_pixel(cx: &mut gpui::TestAppContext) {
+fn named_ranges_are_buttons(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, None);
     view.update(cx, |c, cx| {
         let mut show = Show::default();
@@ -62,13 +62,7 @@ fn named_ranges_are_buttons_and_colors_reach_every_pixel(cx: &mut gpui::TestAppC
     let range = view.read_with(cx, |c, _| c.desk.info(ranged[0]).ranges[1].clone());
     click_at(cx, format!("range {}", range.label));
     assert!(view.read_with(cx, |c, _| c.desk.shown_value(ranged[0]).is_some_and(|v| range.contains(v))), "the button sets a level inside its range");
-    // The bar: the picker colors all three pixels.
-    view.update(cx, |c, cx| {
-        c.desk.selected = [2].into();
-        c.set_rgb([1.0, 0.0, 0.5], cx);
-        c.set_param(Param::INTENSITY, 1.0, cx);
-    });
-    assert_eq!((20..29).map(|a| dmx(&view, cx, a)).collect::<Vec<_>>(), [255, 0, 128, 255, 0, 128, 255, 0, 128]);
+    // The bar's colors are the desk's (`the_picker_colors_every_pixel_of_a_bar`).
 }
 
 #[gpui::test]

@@ -34,25 +34,6 @@ fn go_and_back_run_the_cues_from_the_keyboard_and_the_go_button(cx: &mut gpui::T
 }
 
 #[gpui::test]
-fn a_follow_fires_the_next_cue_and_its_triggers(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = console(cx, None);
-    view.update(cx, |c, cx| {
-        let mut show = Show::demo();
-        show.cues[0].follow = Some(1.0);
-        show.cues[1].osc.clear();
-        show.cues[1].msc = "GO 2".into();
-        c.load_show(show);
-        cx.notify();
-    });
-    cx.simulate_keystrokes("space");
-    set_time(&view, cx, 1.0);
-    view.update(cx, |c, cx| c.tick(cx));
-    assert_eq!(view.read_with(cx, |c, _| c.desk.engine.active()), Some(CueNumber::whole(2)));
-    let notice = view.read_with(cx, |c, _| c.desk.notice.clone()).unwrap();
-    assert!(notice.0.starts_with("Cue 2:"), "MSC was attempted: {notice:?}");
-}
-
-#[gpui::test]
 fn what_playback_did_while_the_window_was_stuck_is_taken_in_before_anything_else(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, None);
     view.update(cx, |c, cx| {

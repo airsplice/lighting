@@ -455,4 +455,85 @@ pub(crate) mod tests {
         assert!(sent.iter().any(|(to, p)| to.port() == 8000 && *p == airsplice_remote::osc::message("/airsplice/clip/2", &[])), "cue 2's OSC");
         assert_eq!(desk.notice, Some(("Cue 2 sent OSC /airsplice/clip/2".into(), false)));
     }
+
+    /// A bar of `n` RGB pixels, no dimmer.
+    fn bar(n: u16) -> airsplice_fixture::FixtureType {
+        use airsplice_fixture::{Attribute, Control, FixtureType, Mode, Protocol as Speaks};
+        let controls = (0..n)
+            .flat_map(|i| {
+                [("Red", Attribute::Red), ("Green", Attribute::Green), ("Blue", Attribute::Blue)]
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(j, (c, a))| Control::dmx(&format!("{c} {}", i + 1), a, vec![i * 3 + j as u16 + 1]))
+            })
+            .collect();
+        FixtureType { key: "own/bar".into(), manufacturer: String::new(), model: "Bar".into(), modes: vec![Mode { name: format!("{} channels", n * 3), protocol: Speaks::Dmx, controls, other: Default::default() }], other: Default::default() }
+    }
+
+    #[test]
+    fn the_picker_colors_every_pixel_of_a_bar() {
+        let mut show = Show::default();
+        show.add_fixtures(&bar(3), "9 channels", 1, 2, airsplice_fixture::Destination::Dmx { universe: 1, address: 20 }).unwrap();
+        let mut desk = desk(show);
+        desk.selected = [2].into();
+        assert!(!desk.program_rgb([1.0, 0.0, 0.5]), "into the programmer, not a cue");
+        desk.program(crate::show::Param::INTENSITY, 1.0);
+        desk.push_frame();
+        desk.output.send_now();
+        assert_eq!(artnet(&desk.output.take_sent(), 1).unwrap()[19..28], [255, 0, 128, 255, 0, 128, 255, 0, 128]);
+    }
+
+    #[test]
+    fn a_follow_sends_its_cues_msc_and_says_what_went_wrong() {
+        let mut show = Show::demo();
+        show.cues[0].follow = Some(1.0);
+        show.cues[1].osc.clear();
+        show.cues[1].msc = "GO 2".into();
+        let mut desk = desk(show);
+        desk.go();
+        at(&mut desk, 1.0);
+        assert_eq!(desk.engine.active(), Some(CueNumber::whole(2)));
+        assert!(desk.notice.as_ref().is_some_and(|n| n.1 && n.0.starts_with("Cue 2:")), "MSC was attempted: {:?}", desk.notice);
+    }
+
+    #[test]
+    fn record_goes_after_the_open_cue_and_blind_takes_values_into_it() {
+        let mut desk = desk(Show::demo());
+        let intensity = crate::show::Param::INTENSITY;
+        desk.selected = [1].into();
+        desk.cue_selected = Some(CueNumber::whole(1));
+        desk.program(intensity, 0.5);
+        assert!(desk.record());
+        assert_eq!(desk.cue_selected, Some(CueNumber::parse("1.5").unwrap()), "after cue 1, and open");
+        assert!(desk.notice.as_ref().is_some_and(|n| n.0.starts_with("Recorded cue 1.5")), "{:?}", desk.notice);
+        // Blind on cue 2: a value goes into it, not on stage, and Record
+        // and Update refuse.
+        desk.engine.programmer.clear();
+        desk.cue_selected = Some(CueNumber::whole(2));
+        assert_eq!(desk.toggle_blind(), Ok(true));
+        assert!(desk.program(intensity, 0.25), "the show changed");
+        assert!(desk.engine.programmer.is_empty());
+        assert_eq!(desk.show.cues.iter().find(|c| c.number == CueNumber::whole(2)).unwrap().moves[&1][&intensity], 0.25);
+        assert!(!desk.record() && !desk.update());
+        assert_eq!(desk.toggle_blind(), Ok(false));
+        desk.cue_selected = None;
+        assert!(desk.toggle_blind().is_err(), "no cue open");
+    }
+
+    #[test]
+    fn a_retyped_fixture_keeps_its_cue_values_under_renamed_controls() {
+        let mut show = Show::default();
+        let t = bar(1);
+        show.add_fixtures(&t, "3 channels", 1, 1, airsplice_fixture::Destination::Dmx { universe: 1, address: 1 }).unwrap();
+        let red = crate::show::Param::named("Red 1");
+        show.cues.push(crate::show::Cue { number: CueNumber::whole(1), moves: [(1, [(red, 0.75)].into())].into(), ..Default::default() });
+        let mut desk = desk(show);
+        let mut changed = t.clone();
+        changed.key = "own/bar-2".into();
+        changed.modes[0].controls[0].name = "Rouge".into();
+        assert!(desk.retype("own/bar", &changed, Some(&t)));
+        assert_eq!(desk.show.patch[0].type_key, "own/bar-2");
+        assert_eq!(desk.show.cues[0].moves[&1].get(&crate::show::Param::named("Rouge")), Some(&0.75));
+        assert!(!desk.retype("own/nothing", &changed, None), "no fixture had that type");
+    }
 }
