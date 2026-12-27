@@ -175,8 +175,10 @@ fn midi_and_color_filter_fixtures() {
         modes: vec![Mode {
             name: "MIDI".into(),
             protocol: Speaks::Midi,
-            controls: vec![Control { name: "Level".into(), attribute: Attribute::Intensity, address: Address::Midi(Midi::Cc(7)), default: 0, ranges: vec![] }],
+            controls: vec![Control { name: "Level".into(), attribute: Attribute::Intensity, address: Address::Midi(Midi::Cc(7)), default: 0, ranges: vec![], other: Default::default() }],
+            other: Default::default(),
         }],
+        other: Default::default(),
     };
     let cmy = FixtureType {
         key: "own/cmy".into(),
@@ -191,7 +193,9 @@ fn midi_and_color_filter_fixtures() {
                 Control::dmx("Magenta", Attribute::Magenta, vec![3]),
                 Control::dmx("Yellow", Attribute::Yellow, vec![4]),
             ],
+            other: Default::default(),
         }],
+        other: Default::default(),
     };
     let mut show = Show::default();
     show.add_fixtures(&midi, "MIDI", 1, 1, Destination::Midi { port: "IAC".into(), channel: 3 }).unwrap();
@@ -220,6 +224,6 @@ impl FixtureTypeBuilder {
                     .map(move |(j, (c, a))| Control::dmx(&format!("{c} {}", i + 1), a, vec![i * 3 + j as u16 + 1]))
             })
             .collect();
-        FixtureType { key: "own/bar".into(), manufacturer: String::new(), model: "Bar".into(), modes: vec![Mode { name: format!("{} channels", n * 3), protocol: Speaks::Dmx, controls }] }
+        FixtureType { key: "own/bar".into(), manufacturer: String::new(), model: "Bar".into(), modes: vec![Mode { name: format!("{} channels", n * 3), protocol: Speaks::Dmx, controls, other: Default::default() }], other: Default::default() }
     }
 }

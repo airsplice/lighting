@@ -133,7 +133,7 @@ pub fn new_control(protocol: Speaks, controls: &[Control]) -> Control {
         // Not made by hand (`Speaks::EDITABLE`).
         Speaks::Hue => Address::Hue(airsplice_fixture::hue::Hue::Brightness),
     };
-    Control { name: format!("Control {n}"), attribute: Attribute::Other, address, default: 0, ranges: Vec::new() }
+    Control { name: format!("Control {n}"), attribute: Attribute::Other, address, default: 0, ranges: Vec::new(), other: Default::default() }
 }
 
 /// A mode's controls moved to `protocol`, each with an address in it,
@@ -347,7 +347,8 @@ impl Console {
                 key,
                 manufacturer: String::new(),
                 model: "New fixture".into(),
-                modes: vec![Mode { name: "Standard".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Intensity", Attribute::Intensity, vec![1])] }],
+                modes: vec![Mode { name: "Standard".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Intensity", Attribute::Intensity, vec![1])], other: Default::default() }],
+                other: Default::default(),
             },
         };
         self.editor = Some(TypeEditor { t, original: source.clone(), replaces: replaces.then(|| from.map(String::from)).flatten(), mode: 0, open: None });
@@ -478,7 +479,7 @@ impl Console {
         self.edit(cx, |e| {
             let protocol = e.t.modes.get(e.mode).map_or(Speaks::Dmx, |m| m.protocol);
             let n = e.t.modes.len() + 1;
-            e.t.modes.push(Mode { name: format!("Mode {n}"), protocol, controls: vec![new_control(protocol, &[])] });
+            e.t.modes.push(Mode { name: format!("Mode {n}"), protocol, controls: vec![new_control(protocol, &[])], other: Default::default() });
             e.mode = e.t.modes.len() - 1;
             e.open = None;
         });
@@ -562,7 +563,7 @@ impl Console {
         self.edit(cx, |e| {
             if let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) {
                 let from = control.ranges.last().map_or(0, |r| (r.to + 1).min(control.steps()));
-                control.ranges.push(Range { from, to: control.steps(), label: String::new() });
+                control.ranges.push(Range { from, to: control.steps(), label: String::new(), other: Default::default() });
                 e.open = Some(c);
             }
         });
@@ -741,7 +742,7 @@ mod tests {
         let a = new_control(Speaks::Dmx, &[]);
         let b = new_control(Speaks::Dmx, &[Control::dmx("A", Attribute::Pan, vec![1, 2])]);
         assert_eq!((a.address, b.address), (Address::Dmx(vec![1]), Address::Dmx(vec![3])));
-        let mut m = Mode { name: "M".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Dim", Attribute::Intensity, vec![1])] };
+        let mut m = Mode { name: "M".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Dim", Attribute::Intensity, vec![1])], other: Default::default() };
         to_protocol(&mut m, Speaks::Midi);
         assert_eq!((m.controls[0].name.as_str(), m.controls[0].attribute), ("Dim", Attribute::Intensity), "keeps its name and what it does");
         assert_eq!(m.controls[0].address, Address::Midi(Midi::Cc(1)));

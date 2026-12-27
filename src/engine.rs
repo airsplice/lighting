@@ -1089,7 +1089,7 @@ mod tests {
                 _ => None,
             });
             let n = channels.max().unwrap_or(1);
-            FixtureType { key: key.into(), manufacturer: "Test".into(), model: key.into(), modes: vec![Mode { name: format!("{n} channels"), protocol: Protocol::Dmx, controls }] }
+            FixtureType { key: key.into(), manufacturer: "Test".into(), model: key.into(), modes: vec![Mode { name: format!("{n} channels"), protocol: Protocol::Dmx, controls, other: Default::default() }], other: Default::default() }
         };
         let wash = kind(
             "test/wash",

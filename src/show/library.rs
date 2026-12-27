@@ -25,11 +25,11 @@ pub const HUE_WHITE: &str = "White";
 
 fn hue_type() -> FixtureType {
     use Attribute::*;
-    let control = |name: &str, attribute, part| Control { name: name.into(), attribute, address: Address::Hue(part), default: 0, ranges: Vec::new() };
+    let control = |name: &str, attribute, part| Control { name: name.into(), attribute, address: Address::Hue(part), default: 0, ranges: Vec::new(), other: Default::default() };
     let intensity = || control("Intensity", Intensity, Part::Brightness);
     // Warm white (2700 K) with nothing set, as a lamp gives.
     let temperature = Control { default: 130, ..control("Color temperature", ColorTemperature, Part::Temperature) };
-    let mode = |name: &str, controls| Mode { name: name.into(), protocol: Protocol::Hue, controls };
+    let mode = |name: &str, controls| Mode { name: name.into(), protocol: Protocol::Hue, controls, other: Default::default() };
     FixtureType {
         key: HUE.into(),
         manufacturer: "Philips".into(),
@@ -39,6 +39,7 @@ fn hue_type() -> FixtureType {
             mode(HUE_AMBIANCE, vec![intensity(), temperature]),
             mode(HUE_WHITE, vec![intensity()]),
         ],
+        other: Default::default(),
     }
 }
 
@@ -52,7 +53,8 @@ fn dmx_type(key: &str, manufacturer: &str, model: &str, controls: Vec<Control>) 
         key: key.into(),
         manufacturer: manufacturer.into(),
         model: model.into(),
-        modes: vec![Mode { name: format!("{channels} {}", if channels == 1 { "channel" } else { "channels" }), protocol: Protocol::Dmx, controls }],
+        modes: vec![Mode { name: format!("{channels} {}", if channels == 1 { "channel" } else { "channels" }), protocol: Protocol::Dmx, controls, other: Default::default() }],
+        other: Default::default(),
     }
 }
 
@@ -70,7 +72,7 @@ pub fn builtin() -> Vec<FixtureType> {
     // airsplice-player's control ranges, as its settings list them.
     control.ranges = [("Playlist", 0, 9), ("Once, hold", 10, 49), ("Loop", 50, 89), ("Once, black", 90, 129), ("Pause", 130, 169), ("Stop", 170, 209)]
         .into_iter()
-        .map(|(label, from, to)| Range { from, to, label: label.into() })
+        .map(|(label, from, to)| Range { from, to, label: label.into(), other: Default::default() })
         .collect();
     vec![
         dmx_type("airsplice/dimmer", "", "Dimmer", vec![Control::dmx("Intensity", Intensity, vec![1])]),
