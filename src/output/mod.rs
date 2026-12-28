@@ -11,8 +11,11 @@
 //! look a host name up or wait on a MIDI port, go out from a thread beside
 //! it (`Wire::set_values`, `Wire::later`). A USB interface has a thread of
 //! its own (`usb`), and so does each Hue bridge (`hue`).
+//! Those devices, and MIDI, are opened through the `devices::Devices` the
+//! output was made with: the real ones, or a manual output's stand-ins.
 
 pub mod cid;
+pub mod devices;
 pub mod hue;
 pub mod midi;
 pub mod serial;
@@ -20,13 +23,15 @@ pub mod usb;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use airsplice_remote::{msc, osc};
 
 use crate::show::{OutputSettings, Protocol};
+
+use devices::{Devices, HueOut, MidiOut, UsbOut};
 
 /// Who a console with component id `cid` says it is in the sACN packets it
 /// sends: that id (see `cid`), its name and sACN's default priority.
@@ -37,6 +42,11 @@ pub fn sacn_source(cid: [u8; 16]) -> airsplice_dmx::SacnSource<'static> {
 /// How often DMX is sent: under Art-Net's limit of 44 a second.
 pub const DMX_INTERVAL: Duration = Duration::from_millis(25);
 
+/// How long the DMX thread may go without sending before it is said to be
+/// stuck: forty intervals, well before receivers give up on the source
+/// (sACN's is 2.5 s), and long past any send that is merely slow.
+const STALLED: Duration = Duration::from_secs(1);
+
 /// What the DMX thread sends.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
@@ -45,6 +55,10 @@ pub struct Frame {
     pub protocol: Option<Protocol>,
     /// Empty: broadcast (Art-Net) or multicast (sACN).
     pub host: String,
+    /// The network interface broadcast and multicast go out of, by name or
+    /// IPv4 address; empty for every network (broadcast) or the system's
+    /// choice (multicast).
+    pub interface: String,
     /// For a USB interface: its serial port, and the universe it sends.
     pub usb_port: String,
     pub usb_universe: u16,
@@ -125,11 +139,13 @@ struct Names {
     found: HashMap<(String, u16), (Result<SocketAddr, String>, Instant)>,
     kept: Duration,
     failed: Duration,
+    /// How a name is looked up: the system's resolver, or a test's.
+    lookup: fn(&str) -> Option<SocketAddr>,
 }
 
 impl Default for Names {
     fn default() -> Self {
-        Names { found: HashMap::new(), kept: NAME_KEPT, failed: NAME_FAILED }
+        Names { found: HashMap::new(), kept: NAME_KEPT, failed: NAME_FAILED, lookup: |to| to.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)) }
     }
 }
 
@@ -140,10 +156,16 @@ struct Fixtures {
     osc: HashMap<(String, u16, String), (f32, Instant)>,
     resend: Duration,
     midi: HashMap<MidiKey, Vec<u8>>,
-    ports: HashMap<String, Result<airsplice_midi::Output, (String, Instant)>>,
+    ports: HashMap<String, Result<Box<dyn MidiOut>, Failed>>,
     /// Why an OSC destination or MIDI output is not being reached, by name.
     problems: BTreeMap<String, String>,
 }
+
+/// Why a MIDI output could not be opened or sent to, and when.
+type Failed = (String, Instant);
+
+/// A USB interface's kind and port, and the interface.
+type UsbOpen = ((usb::Kind, String), Box<dyn UsbOut>);
 
 /// A MIDI output, a message's status and its first data byte: what a
 /// later message replaces.
@@ -183,8 +205,44 @@ struct Side {
     /// The newest only: values not sent before newer ones came are not
     /// worth sending.
     values: Option<Values>,
-    /// Something taken from here is being sent.
-    busy: bool,
+    /// A job, or values, taken from here are being sent.
+    jobs_busy: bool,
+    values_busy: bool,
+}
+
+/// Where datagrams go: a UDP socket, or (`Output::manual`) a list kept for
+/// whoever asks, so a test reads the bytes that would be on the wire
+/// without a socket.
+enum Net {
+    None,
+    Udp(UdpSocket),
+    Kept(Mutex<Vec<(SocketAddr, Vec<u8>)>>),
+}
+
+impl Net {
+    fn send_to(&self, bytes: &[u8], to: SocketAddr) -> Result<(), String> {
+        match self {
+            Net::None => Err("no network socket".into()),
+            Net::Udp(socket) => socket.send_to(bytes, to).map(drop).map_err(|e| e.to_string()),
+            Net::Kept(sent) => {
+                held(sent).push((to, bytes.to_vec()));
+                Ok(())
+            }
+        }
+    }
+
+    fn is_none(&self) -> bool {
+        matches!(self, Net::None)
+    }
+
+    /// Send multicast out of the interface with address `from` from now
+    /// on (unspecified: the system's choice).
+    fn multicast_from(&self, from: Ipv4Addr) -> std::io::Result<()> {
+        match self {
+            Net::Udp(socket) => socket2::SockRef::from(socket).set_multicast_if_v4(&from),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The output and its threads. Everything that sends is in `Wire`, which
@@ -192,8 +250,10 @@ struct Side {
 pub struct Output {
     wire: Arc<Wire>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// The thread beside it, for what may take a while to send.
-    beside: Option<std::thread::JoinHandle<()>>,
+    /// The threads beside it, for what may take a while to send: cues'
+    /// triggers on one and fixtures' values on the other, so a cue's host
+    /// name being looked up never holds fixtures' values back.
+    beside: Vec<std::thread::JoinHandle<()>>,
 }
 
 /// Everything that sends, shared between the console and the DMX thread:
@@ -205,17 +265,26 @@ pub struct Wire {
     /// was stopped.
     dmx_dead: AtomicBool,
     beside_dead: AtomicBool,
-    socket: Option<UdpSocket>,
+    /// When the DMX thread last went round its loop, in milliseconds from
+    /// `started`, and how long it may go without before it is stuck: a
+    /// thread that is alive but held up (a driver that waits, a send the
+    /// system will not finish) sends nothing, and is not dead.
+    started: Instant,
+    beat: AtomicU64,
+    stalled_after: AtomicU64,
+    net: Net,
+    /// What the DMX thread keeps from one send to the next.
+    sender: Mutex<Sender>,
     /// This console's sACN component id.
     cid: [u8; 16],
-    midi: Mutex<Result<airsplice_midi::VirtualSource, String>>,
+    midi: Mutex<Result<Box<dyn MidiOut>, String>>,
     /// The USB interface sending, and which it is.
-    usb: Mutex<Option<((usb::Kind, String), usb::Interface)>>,
+    usb: Mutex<Option<UsbOpen>>,
     fixtures: Mutex<Fixtures>,
     names: Mutex<Names>,
     /// The Philips Hue bridges paired, and whether their lights or problems
     /// have changed since last asked.
-    hue: Mutex<Vec<hue::Link>>,
+    hue: Mutex<Vec<Box<dyn HueOut>>>,
     hue_changed: Arc<AtomicBool>,
     driver: Mutex<Option<Driver>>,
     side: Mutex<Side>,
@@ -223,8 +292,9 @@ pub struct Wire {
     /// There is a thread beside the DMX thread; without, what would be
     /// its work is done at once by whoever asks.
     beside: bool,
-    /// Sends nothing (tests).
-    silent: bool,
+    /// What opens USB interfaces, MIDI outputs and Hue bridges: the real
+    /// ones, or a manual output's stand-ins.
+    devices: Box<dyn Devices>,
 }
 
 impl std::ops::Deref for Output {
@@ -247,7 +317,10 @@ impl Output {
         if let Some(s) = &socket {
             let _ = s.set_broadcast(true);
         }
-        let wire = Arc::new(Wire { socket, cid, midi: Mutex::new(midi::open()), beside: true, ..Wire::bare() });
+        let net = socket.map_or(Net::None, Net::Udp);
+        let devices: Box<dyn Devices> = Box::new(devices::Real);
+        let wire = Arc::new(Wire { net, cid, midi: Mutex::new(devices.midi_source()), devices, beside: true, ..Wire::bare() });
+        wire.beat();
         let theirs = wire.clone();
         // With no socket too: a USB interface is still given its levels.
         let thread = std::thread::Builder::new().name("dmx-out".into()).spawn(move || {
@@ -255,16 +328,29 @@ impl Output {
             run(&theirs)
         }).expect("spawn the DMX thread");
         let theirs = wire.clone();
-        let beside = std::thread::Builder::new().name("dmx-beside".into()).spawn(move || {
+        let values = std::thread::Builder::new().name("dmx-beside".into()).spawn(move || {
             let _alive = Alive { flag: &theirs.beside_dead, stop: &theirs.stop };
-            run_beside(&theirs)
+            run_beside(&theirs, false)
         }).expect("spawn the thread beside the DMX thread");
-        Output { wire, thread: Some(thread), beside: Some(beside) }
+        let theirs = wire.clone();
+        let jobs = std::thread::Builder::new().name("dmx-cues".into()).spawn(move || {
+            let _alive = Alive { flag: &theirs.beside_dead, stop: &theirs.stop };
+            run_beside(&theirs, true)
+        }).expect("spawn the thread for cues' triggers");
+        Output { wire, thread: Some(thread), beside: vec![values, jobs] }
     }
 
-    /// Output that sends nothing and has no threads, for tests.
-    pub fn silent() -> Self {
-        Output { wire: Arc::new(Wire { silent: true, ..Wire::bare() }), thread: None, beside: None }
+    /// Output with no threads, for tests: what it would put on the network
+    /// is kept (`take_sent`) instead of sent, DMX whenever `send_now` is
+    /// called, as the DMX thread would at each interval. Its devices are
+    /// stand-ins (`devices::StandIns`): MIDI is kept (`take_midi`), and no
+    /// interface, port or bridge is opened. Host names are never looked
+    /// up: a name is not found.
+    pub fn manual() -> Self {
+        let devices: Box<dyn Devices> = Box::new(devices::StandIns::default());
+        let wire = Wire { net: Net::Kept(Mutex::default()), midi: Mutex::new(devices.midi_source()), devices, ..Wire::bare() };
+        held(&wire.names).lookup = |_| None;
+        Output { wire: Arc::new(wire), thread: None, beside: Vec::new() }
     }
 
     /// Have the DMX thread run `driver` before each send, every
@@ -282,7 +368,11 @@ impl Wire {
             stop: AtomicBool::new(false),
             dmx_dead: AtomicBool::new(false),
             beside_dead: AtomicBool::new(false),
-            socket: None,
+            started: Instant::now(),
+            beat: AtomicU64::new(0),
+            stalled_after: AtomicU64::new(STALLED.as_millis() as u64),
+            net: Net::None,
+            sender: Mutex::new(Sender::new()),
             cid: [0; 16],
             midi: Mutex::new(Err("off".into())),
             usb: Mutex::new(None),
@@ -294,7 +384,7 @@ impl Wire {
             side: Mutex::default(),
             side_wake: Condvar::new(),
             beside: false,
-            silent: false,
+            devices: Box::new(devices::StandIns::default()),
         }
     }
 
@@ -306,7 +396,7 @@ impl Wire {
             return job(self);
         }
         held(&self.side).jobs.push_back(Box::new(job));
-        self.side_wake.notify_one();
+        self.side_wake.notify_all();
     }
 
     /// What OSC and MIDI fixtures and Hue lights should show from now on
@@ -318,7 +408,7 @@ impl Wire {
             return;
         }
         held(&self.side).values = Some((osc, midi, hue));
-        self.side_wake.notify_one();
+        self.side_wake.notify_all();
     }
 
     /// Wait until everything handed to `later` and `set_values` so far has
@@ -327,7 +417,7 @@ impl Wire {
     pub fn sent(&self) {
         loop {
             let side = held(&self.side);
-            if side.jobs.is_empty() && side.values.is_none() && !side.busy {
+            if side.jobs.is_empty() && side.values.is_none() && !side.jobs_busy && !side.values_busy {
                 return;
             }
             drop(side);
@@ -335,16 +425,51 @@ impl Wire {
         }
     }
 
-    /// Sends nothing (a test's).
-    pub fn is_silent(&self) -> bool {
-        self.silent
+    /// The serial ports there are to choose for a USB interface.
+    pub fn serial_ports(&self) -> Vec<serial::PortInfo> {
+        self.devices.serial_ports()
+    }
+
+    /// The MIDI outputs there are to choose for MIDI fixtures.
+    pub fn midi_outputs(&self) -> Vec<String> {
+        self.devices.midi_outputs()
+    }
+
+    /// Pair with the Hue bridge at `host`.
+    pub fn pair_hue(&self, host: &str) -> Result<hue::Pairing, String> {
+        self.devices.pair_hue(host)
+    }
+
+    /// The MIDI messages a manual output's stand-ins were given since last
+    /// asked, in order, each with the output's name.
+    pub fn take_midi(&self) -> Vec<(String, Vec<u8>)> {
+        self.devices.take_midi()
+    }
+
+    /// Send DMX now, as the DMX thread does at each interval: for a manual
+    /// output, which has no such thread.
+    pub fn send_now(&self) {
+        held(&self.sender).interval(self);
+    }
+
+    /// The datagrams a manual output would have sent since last asked, in
+    /// order, each with where it would have gone.
+    pub fn take_sent(&self) -> Vec<(SocketAddr, Vec<u8>)> {
+        match &self.net {
+            Net::Kept(sent) => std::mem::take(&mut *held(sent)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// There is a DMX thread, which steps whoever drives it; without one
+    /// (a test's output), whoever holds the output steps playback itself.
+    pub fn has_thread(&self) -> bool {
+        self.beside
     }
 
     /// The levels to send from now on.
     pub fn set_frame(&self, frame: Frame) {
-        if !self.silent {
-            self.drive_usb(&frame);
-        }
+        self.drive_usb(&frame);
         held(&self.shared).frame = frame;
     }
 
@@ -358,7 +483,7 @@ impl Wire {
             _ => None,
         };
         if usb.as_ref().map(|(k, _)| k) != want.as_ref() {
-            let old = std::mem::replace(&mut *usb, want.map(|(kind, port)| ((kind, port.clone()), usb::Interface::start(kind, &port))));
+            let old = std::mem::replace(&mut *usb, want.map(|(kind, port)| ((kind, port.clone()), self.devices.usb(kind, &port))));
             // Dropping an interface waits for its thread to let go of the
             // port: not here, on the DMX thread, which has time to keep.
             if let Some(old) = old {
@@ -374,7 +499,14 @@ impl Wire {
     /// once, its answer kept for a minute, and a failure for ten seconds,
     /// so a name that does not resolve is not asked for at every step.
     fn resolve(&self, host: &str, port: u16) -> Result<SocketAddr, String> {
-        self.resolve_with(host, port, |to| to.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)))
+        let lookup = held(&self.names).lookup;
+        self.resolve_with(host, port, lookup)
+    }
+
+    /// Look host names up with `lookup` from now on (a test's resolver).
+    #[cfg(test)]
+    pub fn look_names_up_with(&self, lookup: fn(&str) -> Option<SocketAddr>) {
+        held(&self.names).lookup = lookup;
     }
 
     fn resolve_with(&self, host: &str, port: u16, lookup: impl FnOnce(&str) -> Option<SocketAddr>) -> Result<SocketAddr, String> {
@@ -398,9 +530,6 @@ impl Wire {
 
     /// Send OSC and MIDI fixtures' values that changed since last time.
     pub fn send_fixtures(&self, osc: &[(String, u16, String, f32)], midi: &[(String, Vec<u8>)]) {
-        if self.silent {
-            return;
-        }
         let mut f = held(&self.fixtures);
         let mut problems = BTreeMap::new();
         let mut resent = 0;
@@ -416,10 +545,11 @@ impl Wire {
                 resent += 1;
             }
             let to = format!("{host}:{port}");
-            let sent = self.socket.as_ref().ok_or_else(|| "no network socket".to_string()).and_then(|s| {
-                let addr = self.resolve(host, *port)?;
-                s.send_to(&osc::message(path, &[osc::OscType::Float(*v)]), addr).map(|_| ()).map_err(|e| e.to_string())
-            });
+            let sent = if self.net.is_none() {
+                Err("no network socket".to_string())
+            } else {
+                self.resolve(host, *port).and_then(|addr| self.net.send_to(&osc::message(path, &[osc::OscType::Float(*v)]), addr))
+            };
             match sent {
                 Ok(()) => {
                     f.osc.insert(key, (*v, Instant::now()));
@@ -434,7 +564,7 @@ impl Wire {
         for port in midi.iter().map(|(p, _)| p).collect::<std::collections::BTreeSet<_>>() {
             let retry = matches!(f.ports.get(port), Some(Err((_, at))) if at.elapsed() >= RETRY);
             if retry || !f.ports.contains_key(port) {
-                let opened = midi::open_output(port).map_err(|e| (e, Instant::now()));
+                let opened = self.devices.midi_output(port).map_err(|e| (e, Instant::now()));
                 if opened.is_ok() {
                     f.forget_port(port);
                 }
@@ -483,16 +613,13 @@ impl Wire {
     /// The Hue bridges to send to. Those already connected stay so, and
     /// are told which of their entertainment areas to stream to.
     pub fn set_hue_bridges(&self, bridges: &[hue::Bridge]) {
-        if self.silent {
-            return;
-        }
-        let same = |l: &hue::Link, b: &hue::Bridge| hue::Bridge { area: None, ..l.bridge().clone() } == hue::Bridge { area: None, ..b.clone() };
+        let same = |l: &dyn HueOut, b: &hue::Bridge| hue::Bridge { area: None, ..l.bridge().clone() } == hue::Bridge { area: None, ..b.clone() };
         let mut hue = held(&self.hue);
-        hue.retain(|l| bridges.iter().any(|b| same(l, b)));
+        hue.retain(|l| bridges.iter().any(|b| same(&**l, b)));
         for b in bridges {
-            match hue.iter().find(|l| same(l, b)) {
+            match hue.iter().find(|l| same(&***l, b)) {
                 Some(l) => l.set_area(b.area.clone()),
-                None => hue.push(hue::Link::start(b.clone(), self.hue_changed.clone())),
+                None => hue.push(self.devices.hue(b.clone(), self.hue_changed.clone())),
             }
         }
         self.hue_changed.store(true, Ordering::Relaxed);
@@ -502,7 +629,7 @@ impl Wire {
     pub fn send_hue(&self, states: &[(String, String, airsplice_fixture::hue::State)]) {
         let hue = held(&self.hue);
         // After `send_fixtures`, which starts the problems afresh.
-        if !self.silent && states.iter().any(|(b, ..)| !hue.iter().any(|l| l.bridge().id == *b)) {
+        if states.iter().any(|(b, ..)| !hue.iter().any(|l| l.bridge().id == *b)) {
             held(&self.fixtures).problems.insert("Hue".into(), "a patched light's bridge is not paired with this computer".into());
         }
         for link in hue.iter() {
@@ -512,7 +639,7 @@ impl Wire {
 
     /// Look for the bridges' lights again.
     pub fn look_for_hue_lights(&self) {
-        held(&self.hue).iter().for_each(hue::Link::look);
+        held(&self.hue).iter().for_each(|l| l.look());
     }
 
     /// The lights on each bridge, by its id.
@@ -532,7 +659,7 @@ impl Wire {
 
     /// Why a bridge, or a light on it, is not reached.
     pub fn hue_problem(&self, bridge: &str) -> Option<String> {
-        held(&self.hue).iter().find(|l| l.bridge().id == bridge).and_then(hue::Link::problem)
+        held(&self.hue).iter().find(|l| l.bridge().id == bridge).and_then(|l| l.problem())
     }
 
     /// Whether the bridges' lights or problems changed since last asked.
@@ -555,20 +682,39 @@ impl Wire {
         held(&self.shared).frame.clone()
     }
 
+    /// The DMX thread is going round its loop: it is not stuck.
+    fn beat(&self) {
+        self.beat.store(self.started.elapsed().as_millis() as u64, Ordering::Release);
+    }
+
+    /// How long the DMX thread has gone without sending, when that is long
+    /// enough to say it is stuck.
+    fn stalled(&self) -> Option<Duration> {
+        // Without threads (a test's output) there is nothing to be stuck.
+        if !self.beside {
+            return None;
+        }
+        let quiet = Duration::from_millis((self.started.elapsed().as_millis() as u64).saturating_sub(self.beat.load(Ordering::Acquire)));
+        (quiet >= Duration::from_millis(self.stalled_after.load(Ordering::Relaxed))).then_some(quiet)
+    }
+
     /// Why DMX is not going out, if it is not.
     pub fn dmx_error(&self) -> Option<String> {
         // Before anything else: the last error stored is not the news.
         if self.dmx_dead.load(Ordering::Acquire) {
             return Some("the DMX output stopped: nothing is being sent, save and restart".into());
         }
+        if let Some(quiet) = self.stalled() {
+            return Some(format!("the DMX output is stuck: nothing sent for {:.0} s, save and restart if it does not recover", quiet.as_secs_f64().floor()));
+        }
         if let Some((_, iface)) = held(&self.usb).as_ref() {
             return iface.problem();
         }
         let frame_usb = held(&self.shared).frame.protocol.is_some_and(Protocol::is_usb);
-        if frame_usb && !self.silent {
+        if frame_usb {
             return Some("choose the interface's port in the settings".into());
         }
-        if self.socket.is_none() {
+        if self.net.is_none() {
             return Some("no network socket".into());
         }
         held(&self.shared).error.clone()
@@ -577,12 +723,14 @@ impl Wire {
     /// Send a cue's OSC text; what was sent, for the status bar.
     pub fn send_osc(&self, settings: &OutputSettings, text: &str) -> Result<String, String> {
         let messages = osc::parse_text(text)?;
-        let socket = self.socket.as_ref().ok_or("no network socket")?;
+        if self.net.is_none() {
+            return Err("no network socket".into());
+        }
         // The host is looked up once for all the messages, not for each.
         let to = format!("{}:{}", settings.osc_host.trim(), settings.osc_port);
         let addr = self.resolve(settings.osc_host.trim(), settings.osc_port).map_err(|e| format!("OSC to {to}: {e}"))?;
         for (address, args) in &messages {
-            socket.send_to(&osc::message(address, args), addr).map_err(|e| format!("OSC to {to}: {e}"))?;
+            self.net.send_to(&osc::message(address, args), addr).map_err(|e| format!("OSC to {to}: {e}"))?;
         }
         Ok(messages.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>().join(", "))
     }
@@ -612,72 +760,197 @@ impl Drop for Output {
         // What was still to be sent is, before the thread beside it ends.
         drop(held(&self.wire.side));
         self.side_wake.notify_all();
-        if let Some(t) = self.beside.take() {
+        for t in self.beside.drain(..) {
             let _ = t.join();
         }
     }
 }
 
-/// Each network's broadcast address, as desks broadcast Art-Net: the
-/// all-ones address 255.255.255.255 is not delivered back to this
-/// computer on macOS, so a receiver here (airsplice-player) would miss it.
-/// Loopback when there is no network.
-pub fn broadcast_addresses() -> Vec<Ipv4Addr> {
-    let mut out: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+/// A network interface with an IPv4 address.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Interface {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub broadcast: Option<Ipv4Addr>,
+    pub loopback: bool,
+}
+
+/// This computer's network interfaces with IPv4 addresses.
+pub fn interfaces() -> Vec<Interface> {
+    if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|i| !i.is_loopback())
-        .filter_map(|i| match i.addr {
-            if_addrs::IfAddr::V4(v4) => v4.broadcast,
+        .filter_map(|i| match &i.addr {
+            if_addrs::IfAddr::V4(v4) => Some(Interface { name: i.name.clone(), ip: v4.ip, broadcast: v4.broadcast, loopback: i.is_loopback() }),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// The interface `name` names, by its name or its address.
+fn named<'a>(name: &str, all: &'a [Interface]) -> Result<&'a Interface, String> {
+    let name = name.trim();
+    all.iter().find(|i| i.name == name || i.ip.to_string() == name).ok_or_else(|| format!("no network interface {name} on this computer"))
+}
+
+/// Where Art-Net broadcast goes, out of `interface` (empty for every one):
+/// each network's own broadcast address, as desks broadcast Art-Net, since
+/// the all-ones address 255.255.255.255 is not delivered back to this
+/// computer on macOS, so a receiver here (airsplice-player) would miss it.
+/// Loopback when there is no network.
+pub fn broadcast_targets(interface: &str, all: &[Interface]) -> Result<Vec<Ipv4Addr>, String> {
+    if !interface.trim().is_empty() {
+        let i = named(interface, all)?;
+        return i.broadcast.map(|b| vec![b]).ok_or_else(|| format!("network interface {} has no broadcast address", interface.trim()));
+    }
+    let mut out: Vec<Ipv4Addr> = all.iter().filter(|i| !i.loopback).filter_map(|i| i.broadcast).collect();
     out.sort();
     out.dedup();
     if out.is_empty() {
         out.push(Ipv4Addr::LOCALHOST);
     }
-    out
+    Ok(out)
 }
 
-/// The thread beside the DMX thread: sends what `Wire::later` and
-/// `Wire::set_values` hand it, jobs first and in order, until the output
-/// stops and nothing is left.
-fn run_beside(wire: &Wire) {
+/// The address multicast goes out from, for `interface`: unspecified (the
+/// system's choice) when it is empty.
+pub fn multicast_from(interface: &str, all: &[Interface]) -> Result<Ipv4Addr, String> {
+    if interface.trim().is_empty() {
+        return Ok(Ipv4Addr::UNSPECIFIED);
+    }
+    named(interface, all).map(|i| i.ip)
+}
+
+/// Every network's broadcast address (`broadcast_targets` for none named).
+pub fn broadcast_addresses() -> Vec<Ipv4Addr> {
+    broadcast_targets("", &interfaces()).unwrap_or_default()
+}
+
+/// A thread beside the DMX thread, until the output stops and nothing is
+/// left for it: with `jobs`, what `Wire::later` hands it (cues' triggers),
+/// in order; else the newest values `Wire::set_values` hands it.
+fn run_beside(wire: &Wire, jobs: bool) {
     loop {
         let mut side = held(&wire.side);
-        side.busy = false;
-        while side.jobs.is_empty() && side.values.is_none() {
+        if jobs {
+            side.jobs_busy = false;
+        } else {
+            side.values_busy = false;
+        }
+        while if jobs { side.jobs.is_empty() } else { side.values.is_none() } {
             if wire.stop.load(Ordering::Relaxed) {
                 return;
             }
-            side = wire.side_wake.wait(side).unwrap();
+            side = wire.side_wake.wait(side).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        side.busy = true;
-        let (jobs, values) = (std::mem::take(&mut side.jobs), side.values.take());
-        drop(side);
-        for job in jobs {
-            job(wire);
-        }
-        if let Some((osc, midi, hue)) = values {
-            wire.send_fixtures(&osc, &midi);
-            wire.send_hue(&hue);
+        if jobs {
+            side.jobs_busy = true;
+            let todo = std::mem::take(&mut side.jobs);
+            drop(side);
+            for job in todo {
+                job(wire);
+            }
+        } else {
+            side.values_busy = true;
+            let values = side.values.take();
+            drop(side);
+            if let Some((osc, midi, hue)) = values {
+                wire.send_fixtures(&osc, &midi);
+                wire.send_hue(&hue);
+            }
         }
     }
 }
 
-fn run(wire: &Wire) {
-    let mut sequence: u8 = 0;
-    let mut last = Frame::default();
-    let mut broadcasts = broadcast_addresses();
-    let mut looked = Instant::now();
-    let source = sacn_source(wire.cid);
-    let send = |frame: &Frame, sequence: u8, terminated: bool, broadcasts: &[Ipv4Addr]| -> Option<String> {
+/// Sequence numbers start at 1: Art-Net's 0 means none.
+fn next(sequence: u8) -> u8 {
+    sequence.wrapping_add(1).max(1)
+}
+
+/// What the DMX thread keeps from one send to the next: the sequence
+/// number, what it last sent (to terminate what is no longer sent), and the
+/// network interfaces.
+struct Sender {
+    sequence: u8,
+    last: Frame,
+    nets: Vec<Interface>,
+    looked: Option<Instant>,
+    /// The interface multicast was last set to go out from.
+    multicast_set: Ipv4Addr,
+}
+
+impl Sender {
+    fn new() -> Self {
+        Sender { sequence: 0, last: Frame::default(), nets: Vec::new(), looked: None, multicast_set: Ipv4Addr::UNSPECIFIED }
+    }
+
+    /// One interval's send: the frame as it is now, after terminating the
+    /// sACN universes no longer in it. The error, if any, is kept for
+    /// `dmx_error`.
+    fn interval(&mut self, wire: &Wire) {
+        // Networks come and go (Wi-Fi, a cable plugged in).
+        if self.looked.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
+            self.nets = interfaces();
+            self.looked = Some(Instant::now());
+        }
+        let frame = held(&wire.shared).frame.clone();
+        // sACN universes no longer sent are let go of straight away: all of
+        // them when the protocol, the host or the interface changes, else
+        // the ones the patch no longer has.
+        if self.last.protocol == Some(Protocol::Sacn) {
+            let last = &self.last;
+            let moved = frame.protocol != last.protocol || frame.host != last.host || frame.interface != last.interface;
+            let gone: BTreeMap<u16, [u8; 512]> = last.universes.iter().filter(|(u, _)| moved || !frame.universes.contains_key(u)).map(|(u, l)| (*u, *l)).collect();
+            if !gone.is_empty() {
+                self.terminate(wire, &Frame { universes: gone, ..last.clone() });
+            }
+        }
+        self.sequence = next(self.sequence);
+        let error = self.send(wire, &frame, false);
+        held(&wire.shared).error = error;
+        self.last = frame;
+    }
+
+    /// Tell receivers a source has stopped sending `frame`'s universes, as
+    /// the standard asks: three packets, each with its own sequence number,
+    /// since a receiver drops one that repeats the last.
+    fn terminate(&mut self, wire: &Wire, frame: &Frame) {
+        for _ in 0..3 {
+            self.sequence = next(self.sequence);
+            self.send(wire, frame, true);
+        }
+    }
+
+    /// At the end: what was being sent over sACN is terminated.
+    fn finish(&mut self, wire: &Wire) {
+        if self.last.protocol == Some(Protocol::Sacn) {
+            let last = self.last.clone();
+            self.terminate(wire, &last);
+        }
+    }
+
+    fn send(&mut self, wire: &Wire, frame: &Frame, terminated: bool) -> Option<String> {
         // A USB interface has its own thread.
         let protocol = frame.protocol.filter(|p| !p.is_usb())?;
-        let Some(socket) = &wire.socket else { return Some("no network socket".into()) };
+        if wire.net.is_none() {
+            return Some("no network socket".into());
+        }
         // One universe that cannot be sent does not stop the others.
         let mut error = None;
+        // Only broadcast and multicast are sent out of the interface named:
+        // a node's own address is reached by the route to it.
+        let broadcasts = broadcast_targets(&frame.interface, &self.nets);
+        if protocol == Protocol::Sacn && frame.host.trim().is_empty() {
+            match multicast_from(&frame.interface, &self.nets) {
+                Ok(from) if from != self.multicast_set => match wire.net.multicast_from(from) {
+                    Ok(()) => self.multicast_set = from,
+                    Err(e) => return Some(format!("sACN multicast from {}: {e}", frame.interface.trim())),
+                },
+                Ok(_) => {}
+                Err(e) => return Some(e),
+            }
+        }
+        let source = sacn_source(wire.cid);
         for (universe, slots) in &frame.universes {
             let (to, number) = match destination(protocol, &frame.host, *universe) {
                 Ok(d) => d,
@@ -687,60 +960,37 @@ fn run(wire: &Wire) {
                 }
             };
             let packet = match protocol {
-                Protocol::Sacn => airsplice_dmx::sacn(&source, number, sequence, slots, terminated),
-                _ => airsplice_dmx::artnet(number, sequence, slots),
+                Protocol::Sacn => airsplice_dmx::sacn(&source, number, self.sequence, slots, terminated),
+                _ => airsplice_dmx::artnet(number, self.sequence, slots),
             };
             let targets: Vec<SocketAddr> = if to.ip() == IpAddr::V4(Ipv4Addr::BROADCAST) {
-                broadcasts.iter().map(|ip| SocketAddr::new((*ip).into(), to.port())).collect()
+                match &broadcasts {
+                    Ok(b) => b.iter().map(|ip| SocketAddr::new((*ip).into(), to.port())).collect(),
+                    Err(e) => return Some(e.clone()),
+                }
             } else {
                 vec![to]
             };
             for to in targets {
-                if let Err(e) = socket.send_to(&packet, to) {
+                if let Err(e) = wire.net.send_to(&packet, to) {
                     error.get_or_insert(format!("{} to {to}: {e}", protocol.label()));
                 }
             }
         }
         error
-    };
-    // Sequence numbers start at 1: Art-Net's 0 means none.
-    let next = |sequence: u8| sequence.wrapping_add(1).max(1);
-    // Tell receivers a source has stopped sending `frame`'s universes, as
-    // the standard asks: three packets, each with its own sequence number,
-    // since a receiver drops one that repeats the last.
-    let terminate = |frame: &Frame, sequence: &mut u8, broadcasts: &[Ipv4Addr]| {
-        for _ in 0..3 {
-            *sequence = next(*sequence);
-            send(frame, *sequence, true, broadcasts);
-        }
-    };
+    }
+}
+
+fn run(wire: &Wire) {
     // When the next send is due: every `DMX_INTERVAL` whatever a send takes.
     let mut due = Instant::now();
     while !wire.stop.load(Ordering::Relaxed) {
-        // Networks come and go (Wi-Fi, a cable plugged in).
-        if looked.elapsed() > Duration::from_secs(2) {
-            broadcasts = broadcast_addresses();
-            looked = Instant::now();
-        }
+        wire.beat();
         // The levels as they are now, from whoever drives this.
         if let Some(driver) = held(&wire.driver).as_mut() {
             driver(wire);
         }
-        let frame = held(&wire.shared).frame.clone();
-        // sACN universes no longer sent are let go of straight away: all of
-        // them when the protocol or the host changes, else the ones the
-        // patch no longer has.
-        if last.protocol == Some(Protocol::Sacn) {
-            let moved = frame.protocol != last.protocol || frame.host != last.host;
-            let gone: BTreeMap<u16, [u8; 512]> = last.universes.iter().filter(|(u, _)| moved || !frame.universes.contains_key(u)).map(|(u, l)| (*u, *l)).collect();
-            if !gone.is_empty() {
-                terminate(&Frame { universes: gone, ..last.clone() }, &mut sequence, &broadcasts);
-            }
-        }
-        sequence = next(sequence);
-        let error = send(&frame, sequence, false, &broadcasts);
-        held(&wire.shared).error = error;
-        last = frame;
+        wire.send_now();
         due += DMX_INTERVAL;
         match due.checked_duration_since(Instant::now()) {
             Some(wait) => std::thread::sleep(wait),
@@ -749,9 +999,7 @@ fn run(wire: &Wire) {
             None => due = Instant::now(),
         }
     }
-    if last.protocol == Some(Protocol::Sacn) {
-        terminate(&last, &mut sequence, &broadcasts);
-    }
+    held(&wire.sender).finish(wire);
 }
 
 #[cfg(test)]
@@ -772,6 +1020,45 @@ mod tests {
     fn sacn_says_who_this_console_is() {
         let p = airsplice_dmx::sacn(&sacn_source(*b"airsplice-light!"), 1, 0, &[0; 512], false);
         assert_eq!((&p[22..38], &p[44..62], p[108]), (&b"airsplice-light!"[..], &b"Airsplice Lighting"[..], 100));
+    }
+
+    #[test]
+    fn broadcast_and_multicast_go_out_of_the_interface_the_show_names() {
+        let iface = |name: &str, ip: [u8; 4], broadcast: Option<[u8; 4]>, loopback| Interface { name: name.into(), ip: ip.into(), broadcast: broadcast.map(Ipv4Addr::from), loopback };
+        let all = [
+            iface("lo", [127, 0, 0, 1], None, true),
+            iface("en0", [192, 168, 1, 20], Some([192, 168, 1, 255]), false),
+            iface("en1", [10, 0, 0, 5], Some([10, 0, 0, 255]), false),
+        ];
+        // None named: as before, every network and the system's choice.
+        assert_eq!(broadcast_targets("", &all), Ok(vec![Ipv4Addr::new(10, 0, 0, 255), Ipv4Addr::new(192, 168, 1, 255)]));
+        assert_eq!(multicast_from(" ", &all), Ok(Ipv4Addr::UNSPECIFIED));
+        // Named, by name or by address: that one only.
+        assert_eq!(broadcast_targets("en1", &all), Ok(vec![Ipv4Addr::new(10, 0, 0, 255)]));
+        assert_eq!(broadcast_targets(" 192.168.1.20 ", &all), Ok(vec![Ipv4Addr::new(192, 168, 1, 255)]));
+        assert_eq!(multicast_from("en0", &all), Ok(Ipv4Addr::new(192, 168, 1, 20)));
+        // One that is not there, or cannot broadcast, is said so.
+        assert!(broadcast_targets("en7", &all).unwrap_err().contains("no network interface en7"));
+        assert!(multicast_from("en7", &all).is_err());
+        assert!(broadcast_targets("lo", &all).unwrap_err().contains("no broadcast address"));
+    }
+
+    #[test]
+    fn an_interface_that_is_not_there_is_said_so_and_sends_nothing() {
+        let output = Output::start();
+        output.set_frame(Frame { interface: "no-such-interface".into(), ..sacn_frame(&[1], "") });
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(output.dmx_error().is_some_and(|e| e.contains("no-such-interface")), "{:?}", output.dmx_error());
+        // Multicast from the loopback interface is taken.
+        output.set_frame(Frame { interface: "127.0.0.1".into(), ..sacn_frame(&[1], "") });
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(output.dmx_error(), None);
     }
 
     #[test]
@@ -850,6 +1137,56 @@ mod tests {
         assert!(output.dmx_error().is_some_and(|e| e.contains("stopped")), "{:?}", output.dmx_error());
         // Stopping what is left of it does not panic on the poisoned lock.
         drop(output);
+    }
+
+    #[test]
+    fn a_stuck_dmx_thread_is_said_so_and_then_that_it_recovered() {
+        let output = Output::start();
+        output.stalled_after.store(150, Ordering::Relaxed);
+        let (release, held_up) = std::sync::mpsc::channel::<()>();
+        // A driver that holds the thread up once, as a send the system
+        // will not finish would: alive, and sending nothing.
+        let mut once = Some(held_up);
+        output.drive(move |_| {
+            if let Some(held_up) = once.take() {
+                let _ = held_up.recv_timeout(Duration::from_secs(5));
+            }
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(output.dmx_error().is_some_and(|e| e.contains("stuck")), "{:?}", output.dmx_error());
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while output.dmx_error().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(output.dmx_error(), None, "going round again, it is no longer stuck");
+    }
+
+    #[test]
+    fn fixtures_values_are_not_held_back_by_a_cues_host_being_looked_up() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let port = receiver.local_addr().unwrap().port();
+        let output = Output::start();
+        // A name server that takes its time.
+        output.look_names_up_with(|_| {
+            std::thread::sleep(Duration::from_millis(1500));
+            None
+        });
+        let settings = OutputSettings { osc_host: "slow-to-answer".into(), ..OutputSettings::default() };
+        output.later(move |wire| {
+            let _ = wire.send_osc(&settings, "/cue");
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let asked = Instant::now();
+        output.set_values(vec![("127.0.0.1".into(), port, "/haze".into(), 0.5)], Vec::new(), Vec::new());
+        let mut buf = [0u8; 64];
+        let (n, _) = receiver.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], osc::message("/haze", &[osc::OscType::Float(0.5)]).as_slice());
+        assert!(asked.elapsed() < Duration::from_millis(500), "the fixture's value waited {:?} for the cue's look-up", asked.elapsed());
     }
 
     #[test]
@@ -1061,5 +1398,22 @@ mod tests {
         // A name that does not resolve is an error, said once.
         let nowhere = OutputSettings { osc_host: "nowhere.invalid".into(), ..settings };
         assert!(output.send_osc(&nowhere, "/a; /b").unwrap_err().contains("nowhere.invalid not found"));
+    }
+
+    #[test]
+    fn a_manual_outputs_stand_ins_keep_midi_and_open_a_usb_interface_without_hardware() {
+        let output = Output::manual();
+        output.send_fixtures(&[], &[("Synth".into(), vec![0xb0, 7, 100])]);
+        assert_eq!(output.take_midi(), [("Synth".to_string(), vec![0xb0, 7, 100])]);
+        // The same value again: nothing sent.
+        output.send_fixtures(&[], &[("Synth".into(), vec![0xb0, 7, 100])]);
+        assert!(output.take_midi().is_empty());
+        assert!(output.fixture_problems().is_empty());
+        let usb = |port: &str| Frame { protocol: Some(Protocol::UsbPro), usb_port: port.into(), usb_universe: 1, ..Frame::default() };
+        output.set_frame(usb(""));
+        assert_eq!(output.dmx_error().as_deref(), Some("choose the interface's port in the settings"));
+        output.set_frame(usb("/dev/no-such-port"));
+        assert_eq!(output.dmx_error(), None, "a stand-in opens any port");
+        assert!(output.serial_ports().is_empty() && output.midi_outputs().is_empty());
     }
 }

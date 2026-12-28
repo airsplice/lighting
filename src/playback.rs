@@ -172,6 +172,20 @@ impl Playback {
         send(&show, wire, out);
     }
 
+    /// Send what cue `number` triggers, as the show was last published,
+    /// from the thread beside the DMX thread (`Wire::later`): a cue's OSC
+    /// may have a host name to look up, which can take seconds, and
+    /// whoever asks (the window, at a GO) must not wait for that. What was
+    /// sent is said with the rest of playback's news, after what was said
+    /// before it.
+    pub fn trigger(&self, number: CueNumber, wire: &Wire) {
+        let (playback, show) = (self.clone(), self.stage.lock().unwrap().show.clone());
+        wire.later(move |wire| {
+            let notice = fire(&show, wire, number);
+            playback.stage.lock().unwrap().notices.push(notice);
+        });
+    }
+
     /// Hand `wire` the levels at `now` and nothing else: no follow goes.
     /// For a console with no DMX thread to step it (tests).
     pub fn render(&self, now: f64, wire: &Wire) {
@@ -225,7 +239,7 @@ pub fn fire(show: &Show, wire: &Wire, number: CueNumber) -> Notice {
 /// fixture's messages, and each Hue light's state.
 fn send(show: &Show, wire: &Wire, out: Rendered) {
     let o = &show.output;
-    wire.set_frame(Frame { universes: out.universes, protocol: Some(o.protocol), host: o.dmx_host.clone(), usb_port: o.usb_port.clone(), usb_universe: o.usb_universe });
+    wire.set_frame(Frame { universes: out.universes, protocol: Some(o.protocol), host: o.dmx_host.clone(), interface: o.dmx_interface.clone(), usb_port: o.usb_port.clone(), usb_universe: o.usb_universe });
     wire.set_values(out.osc, out.midi, out.hue);
 }
 
@@ -376,7 +390,7 @@ mod tests {
     fn nothing_starts_by_itself_while_the_console_is_moving_playback() {
         let (dmx, osc) = (socket(Duration::from_millis(20)), socket(Duration::from_millis(20)));
         let show = show(&dmx, &osc, 0.0, [1.0, 1.0, 1.0]);
-        let output = Output::silent();
+        let output = Output::manual();
         let playback = Playback::new();
         let mut console = Engine::new();
         console.go(&show, 0.0);
@@ -402,6 +416,29 @@ mod tests {
         playback.publish(&mut console, &show, false);
         playback.step(|| 11.2, &output);
         assert_eq!(output.frame().universes[&1][..2], [255, 255]);
+    }
+
+    #[test]
+    fn a_cue_the_console_goes_to_sends_its_osc_without_the_console_waiting_for_a_name() {
+        let (dmx, osc) = (socket(Duration::from_millis(20)), socket(Duration::from_millis(20)));
+        let mut show = show(&dmx, &osc, 0.0, [60.0, 60.0, 60.0]);
+        show.output.osc_host = "slow-to-answer".into();
+        let output = Output::start();
+        // A name server that takes its time, and then knows nothing.
+        output.look_names_up_with(|_| {
+            std::thread::sleep(Duration::from_millis(400));
+            None
+        });
+        let playback = Playback::new();
+        let mut console = Engine::new();
+        let n = console.go(&show, 0.0).unwrap();
+        playback.publish(&mut console, &show, true);
+        let asked = Instant::now();
+        playback.trigger(n, &output);
+        assert!(asked.elapsed() < Duration::from_millis(100), "the console waited {:?} for the look-up", asked.elapsed());
+        output.sent();
+        let news = playback.publish(&mut console, &show, false);
+        assert_eq!(news.notices, [Some(("Cue 1: OSC to slow-to-answer:".to_string() + &show.output.osc_port.to_string() + ": slow-to-answer not found", true))]);
     }
 
     #[test]

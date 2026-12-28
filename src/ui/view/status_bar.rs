@@ -3,16 +3,21 @@
 use super::*;
 
 impl Console {
-    pub(super) fn render_status_bar(&self) -> AnyElement {
-        let out = &self.show.output;
-        let universes: Vec<u16> = self.output.frame().universes.keys().copied().collect();
-        let dmx = match self.output.dmx_error() {
+    pub(super) fn render_status_bar(&self, cx: &gpui::App) -> AnyElement {
+        let desk = self.desk.read(cx);
+        let out = &desk.show.output;
+        let universes: Vec<u16> = desk.output.frame().universes.keys().copied().collect();
+        let dmx = match desk.output.dmx_error() {
             Some(e) => (e, true),
             None if universes.is_empty() => (format!("{}: nothing patched", out.protocol.label()), false),
             None if out.protocol.is_usb() => (format!("{}, universe {}", out.protocol.label(), out.usb_universe), false),
             None => {
                 let to = if out.dmx_host.trim().is_empty() {
-                    if out.protocol == Protocol::ArtNet { "broadcast".to_string() } else { "multicast".to_string() }
+                    let how = if out.protocol == Protocol::ArtNet { "broadcast" } else { "multicast" };
+                    match out.dmx_interface.trim() {
+                        "" => how.to_string(),
+                        from => format!("{how} from {from}"),
+                    }
                 } else {
                     out.dmx_host.trim().to_string()
                 };
@@ -40,13 +45,13 @@ impl Console {
                 (None, None) => None,
             })
             // An OSC or MIDI fixture not reached.
-            .children(self.output.fixture_problems().into_iter().next().map(|(to, e)| item(format!("{to}: {e}"), true)))
-            .child(match self.output.midi_status() {
+            .children(desk.output.fixture_problems().into_iter().next().map(|(to, e)| item(format!("{to}: {e}"), true)))
+            .child(match desk.output.midi_status() {
                 Ok(_) => item(format!("MSC device {}", if out.msc_device == 127 { "all".to_string() } else { out.msc_device.to_string() }), false),
                 Err(e) => item(e, false),
             })
             .child(div().flex_1())
-            .children(self.notice.as_ref().map(|(text, error)| one_line(div().text_color(if *error { Theme::error() } else { Theme::text_muted() })).flex_initial().child(text.clone())))
+            .children(desk.notice.as_ref().map(|(text, error)| one_line(div().text_color(if *error { Theme::error() } else { Theme::text_muted() })).flex_initial().child(text.clone())))
             .into_any_element()
     }
 }

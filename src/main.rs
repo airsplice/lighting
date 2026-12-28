@@ -84,7 +84,7 @@ fn main() {
                 cx.new(|cx| {
                     let mut console = Console::new(store, Output::start_as(cid), window, cx);
                     // An id that could not be read was set aside.
-                    console.report(problem);
+                    console.report(problem, cx);
                     console
                 })
             },

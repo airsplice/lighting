@@ -3,8 +3,10 @@
 ## Building
 
 The `.airsplice` file format and the fixture types are crates of
-[airsplice-common](https://github.com/airsplice/common), which Cargo fetches by the tag in `Cargo.toml`.
-Nothing needs checking out beside this repository. That repository's
+[airsplice-common](https://github.com/airsplice/common), which Cargo fetches by the tag or branch in `Cargo.toml`.
+So is GPUI itself: every Airsplice tool is built on the patched copy
+there (`[patch.crates-io]` in `Cargo.toml`), with its blade-graphics and
+xattr. Nothing needs checking out beside this repository. That repository's
 README says how to change a crate there and this tool together.
 
 ```sh
@@ -25,7 +27,9 @@ the ALSA sequencer on Linux, and Win32 on Windows.
 The icon is `assets/icon.svg`. `cargo xtask icons` draws the two icons the
 build uses from it, committed beside it: `icon.png`, the Dock icon when
 run with `cargo run` on macOS, and `icon.ico`, which `build.rs` embeds in
-the Windows exe with the title. Rerun it after changing the SVG.
+the Windows exe with the title. Rerun it after changing the SVG. Both
+tasks are airsplice-common's `airsplice-package`, which every tool's
+`xtask` calls with its own names.
 
 On macOS `cargo run` goes through `xtask/macos-run.sh` (the runner in
 `.cargo/config.toml`), which starts the app from a bare bundle beside the

@@ -14,7 +14,7 @@ fn values_are_typed_into_the_programmer(cx: &mut gpui::TestAppContext) {
     // A number typed with channels selected is their intensity.
     cx.simulate_keystrokes("7 5 enter");
     assert_eq!(programmed(&view, cx, 21, Param::INTENSITY), Some(0.75));
-    assert_eq!(view.read_with(cx, |c, _| c.engine.active()), None, "digits are not GO");
+    assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).engine.active()), None, "digits are not GO");
     // Tab moves on to the next value; pan takes a decimal.
     click(cx, "field-Param(Intensity)", Modifiers::none());
     cx.simulate_keystrokes("tab");
@@ -41,8 +41,8 @@ fn the_player_control_channel_has_a_button_per_mode(cx: &mut gpui::TestAppContex
     view.update(cx, |c, cx| {
         let mut show = Show::demo();
         crate::show::add(&mut show, crate::show::library::PLAYER, 1, 30, 1, 1);
-        c.load_show(show);
-        c.selected = [30].into();
+        c.load_show(show, cx);
+        c.desk.as_mut(cx).selected = [30].into();
         cx.notify();
     });
     cx.run_until_parked();
@@ -79,18 +79,18 @@ fn color_is_picked_by_hue_and_brightness_or_typed(cx: &mut gpui::TestAppContext)
     cx.simulate_mouse_down(strip.center(), gpui::MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(strip.center(), gpui::MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
-    let hue = view.read_with(cx, |c, _| c.shown_hsv()[0]);
+    let hue = view.read_with(cx, |c, cx| c.shown_hsv(cx)[0]);
     assert!((hue - 180.0).abs() < 3.0, "{hue}");
     // Typed hex: an RGBW fixture makes the shared part with white.
     click(cx, "field-Hex", Modifiers::none());
     cx.simulate_keystrokes("# f f 8 0 4 0 enter");
     let rgbw = [Param::RED, Param::GREEN, Param::BLUE, Param::WHITE].map(|p| programmed(&view, cx, 11, p).unwrap());
     assert!(close(Some(rgbw[0]), 0.749) && close(Some(rgbw[1]), 0.251) && close(Some(rgbw[2]), 0.0) && close(Some(rgbw[3]), 0.251), "{rgbw:?}");
-    assert_eq!(view.read_with(cx, |c, _| c.field_text(Field::Hex)), "#FF8040");
+    assert_eq!(view.read_with(cx, |c, cx| c.field_text(Field::Hex, cx)), "#FF8040");
     // Typed brightness keeps the hue.
     click(cx, "field-Brightness", Modifiers::none());
     cx.simulate_keystrokes("5 0 enter");
-    assert_eq!(view.read_with(cx, |c, _| c.field_text(Field::Hex)), "#804020");
+    assert_eq!(view.read_with(cx, |c, cx| c.field_text(Field::Hex, cx)), "#804020");
     // RGB: a slider and a typed value for each emitter.
     click(cx, "color mode RGB", Modifiers::none());
     click(cx, "field-Param(White)", Modifiers::none());

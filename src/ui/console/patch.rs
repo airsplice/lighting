@@ -1,10 +1,12 @@
 //! The patch: finding fixture types in the library and adding them, the
 //! fixture editor, and the output settings.
 
-use airsplice_fixture::{Address, Attribute, Control, Destination, FixtureType, Midi, Mode, Protocol as Speaks, Range};
+use airsplice_fixture::{Attribute, Control, Destination, FixtureType, Mode, Protocol as Speaks};
 
 use super::*;
 use crate::show::library::{self, Found, Library};
+use super::hue::mode_for;
+use crate::output::hue::Light;
 
 /// The patch's "Add fixtures" form: the library search, the type chosen
 /// and its mode, how many, and where they go.
@@ -63,6 +65,57 @@ impl AddForm {
         self.mode().is_some_and(|m| m.protocol == Speaks::Hue)
     }
 
+    /// Choose `t` to add, with its first mode.
+    pub fn choose(&mut self, t: FixtureType, show: &Show, midi_ports: &[String]) {
+        self.t = Some(t);
+        self.set_mode(0, show, midi_ports);
+    }
+
+    /// Add the type's `mode`: a MIDI one goes to the first MIDI output if
+    /// none was chosen, and the address moves to the first free one that
+    /// fits.
+    pub fn set_mode(&mut self, mode: usize, show: &Show, midi_ports: &[String]) {
+        self.mode = mode;
+        if self.mode().is_some_and(|m| m.protocol == Speaks::Midi) && self.midi_port.is_empty() {
+            self.midi_port = midi_ports.first().cloned().unwrap_or_default();
+        }
+        self.address = show.next_address(self.universe, self.footprint()).unwrap_or(self.address);
+    }
+
+    /// Add to `universe`, at its first free address.
+    pub fn set_universe(&mut self, universe: u16, show: &Show) {
+        self.universe = universe;
+        self.address = show.next_address(universe, self.footprint()).unwrap_or(1);
+    }
+
+    /// Ready for the next fixtures: the next free channel and address.
+    pub fn reset(&mut self, show: &Show) {
+        self.channel = show.next_channel();
+        self.address = show.next_address(self.universe, self.footprint()).unwrap_or(1);
+    }
+
+    /// `show` with the Hue lights chosen patched from the channel typed on,
+    /// each named as its light, and what to say; all of them or none. The
+    /// lights chosen are cleared once they are.
+    pub fn patch_hue_lights(&mut self, show: &Show, lights: &[(String, Light)]) -> Result<(Show, String), String> {
+        let t = self.t.clone().ok_or("Choose a fixture type first")?;
+        let chosen: Vec<&(String, Light)> = lights.iter().filter(|(b, l)| self.lights.contains(&(b.clone(), l.id.clone()))).collect();
+        if chosen.is_empty() {
+            return Err("Choose the lights to add first".into());
+        }
+        let first = self.channel;
+        let last = first + chosen.len() as u32 - 1;
+        let mut show = show.clone();
+        for (channel, (bridge, light)) in (first..).zip(&chosen) {
+            show.add_fixtures(&t, mode_for(light.kind), 1, channel, Destination::Hue { bridge: bridge.clone(), light: light.id.clone() }).map_err(|e| e.to_string())?;
+            if let Some(f) = show.patch.iter_mut().find(|f| f.channel == channel) {
+                f.name = light.name.clone();
+            }
+        }
+        self.lights.clear();
+        Ok((show, if first == last { format!("Patched channel {first}: {}", chosen[0].1.name) } else { format!("Patched channels {first} thru {last}: Hue lights") }))
+    }
+
     /// Where the first fixture goes.
     pub fn destination(&self) -> Destination {
         match self.mode().map_or(Speaks::Dmx, |m| m.protocol) {
@@ -78,77 +131,11 @@ impl AddForm {
     }
 }
 
-/// The names of a type's modes or of a mode's controls, in order.
-fn names<T>(of: &[T], name: impl Fn(&T) -> &String) -> Vec<&str> {
-    of.iter().map(|t| name(t).as_str()).collect()
-}
-
-/// The names that changed between two lists of the same things, old then
-/// new. A name counts as changed only when the lists are the same length
-/// and it is in the same place, gone from the new list, with a name in its
-/// place the old list did not have. So taking one out, adding one or moving
-/// one renames nothing: what was called Red is still Red.
-fn renamed<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(&'a str, &'a str)> {
-    if before.len() != after.len() {
-        return Vec::new();
-    }
-    before.iter().zip(after).filter(|(b, a)| !after.contains(b) && !before.contains(a)).map(|(b, a)| (*b, *a)).collect()
-}
-
-/// A fixture type being made or changed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TypeEditor {
-    pub t: FixtureType,
-    /// As it was, to carry cue values over when controls are renamed.
-    pub original: Option<FixtureType>,
-    /// The type it is a copy of, when made from a patched fixture: saving
-    /// moves that type's fixtures onto it.
-    pub replaces: Option<String>,
-    /// The mode shown.
-    pub mode: usize,
-    /// The control whose ranges are open.
-    pub open: Option<usize>,
-}
-
 /// A list of choices open over the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
     /// A control's attribute, in the editor.
     Attribute(usize),
-}
-
-/// A new control for `protocol`, after `controls`.
-pub fn new_control(protocol: Speaks, controls: &[Control]) -> Control {
-    let n = controls.len() + 1;
-    let address = match protocol {
-        Speaks::Dmx => {
-            let next = controls.iter().filter_map(|c| match &c.address {
-                Address::Dmx(ch) => ch.iter().max().copied(),
-                _ => None,
-            });
-            Address::Dmx(vec![next.max().unwrap_or(0) + 1])
-        }
-        Speaks::Osc => Address::Osc { path: format!("/control/{n}"), min: 0.0, max: 1.0 },
-        Speaks::Midi => Address::Midi(Midi::Cc((n as u8).min(127))),
-        // Not made by hand (`Speaks::EDITABLE`).
-        Speaks::Hue => Address::Hue(airsplice_fixture::hue::Hue::Brightness),
-    };
-    Control { name: format!("Control {n}"), attribute: Attribute::Other, address, default: 0, ranges: Vec::new(), other: Default::default() }
-}
-
-/// A mode's controls moved to `protocol`, each with an address in it,
-/// keeping their names and what they do.
-fn to_protocol(mode: &mut Mode, protocol: Speaks) {
-    if mode.protocol == protocol {
-        return;
-    }
-    mode.protocol = protocol;
-    let mut done: Vec<Control> = Vec::new();
-    for c in std::mem::take(&mut mode.controls) {
-        let fresh = new_control(protocol, &done);
-        done.push(Control { address: fresh.address, default: 0, ranges: Vec::new(), ..c });
-    }
-    mode.controls = done;
 }
 
 /// A mode as a choice: its name and size.
@@ -188,17 +175,13 @@ impl Console {
     /// Choose a type to add, with its first mode.
     pub(in crate::ui) fn choose_type(&mut self, key: &str, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        let Some(t) = self.library.get(key).or_else(|| self.show.types.iter().find(|t| t.key == key).cloned()) else { return };
-        self.add.t = Some(t);
-        self.set_add_mode(0, cx);
+        let Some(t) = self.library.get(key).or_else(|| self.desk.read(cx).show.types.iter().find(|t| t.key == key).cloned()) else { return };
+        self.add.choose(t, &self.desk.read(cx).show, &self.midi_ports);
+        cx.notify();
     }
 
     pub(in crate::ui) fn set_add_mode(&mut self, mode: usize, cx: &mut Context<Self>) {
-        self.add.mode = mode;
-        if self.add.mode().is_some_and(|m| m.protocol == Speaks::Midi) && self.add.midi_port.is_empty() {
-            self.add.midi_port = self.midi_ports.first().cloned().unwrap_or_default();
-        }
-        self.add.address = self.show.next_address(self.add.universe, self.add.footprint()).unwrap_or(self.add.address);
+        self.add.set_mode(mode, &self.desk.read(cx).show, &self.midi_ports);
         cx.notify();
     }
 
@@ -208,83 +191,65 @@ impl Console {
     }
 
     pub(in crate::ui) fn set_fixture_midi_port(&mut self, channel: u32, port: String, cx: &mut Context<Self>) {
-        if let Some(Destination::Midi { port: p, .. }) = self.show.patch.iter_mut().find(|f| f.channel == channel).map(|f| &mut f.at) {
-            *p = port;
-        }
+        self.desk.as_mut(cx).set_fixture_midi_port(channel, port);
         self.changed(cx);
     }
 
     pub(in crate::ui) fn add_fixtures(&mut self, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         let Some(t) = self.add.t.clone() else {
-            self.set_notice("Choose a fixture type first", true);
-            cx.notify();
+            self.desk.as_mut(cx).set_notice("Choose a fixture type first", true);
             return;
         };
         if self.add.is_hue() {
-            match self.add_hue_lights() {
+            match self.add_hue_lights(cx) {
                 Ok(done) => {
-                    self.set_notice(done, false);
-                    self.reset_add_form();
+                    self.desk.as_mut(cx).set_notice(done, false);
+                    self.reset_add_form(cx);
                     self.changed(cx);
                 }
                 Err(e) => {
-                    self.set_notice(e, true);
-                    cx.notify();
+                    self.desk.as_mut(cx).set_notice(e, true);
                 }
             }
             return;
         }
         let mode = t.modes.get(self.add.mode).map(|m| m.name.clone()).unwrap_or_default();
         let (count, channel) = (self.add.count, self.add.channel);
-        match self.show.add_fixtures(&t, &mode, count, channel, self.add.destination()) {
-            Ok(()) => {
-                let title = t.title();
-                self.set_notice(
-                    if count == 1 { format!("Patched channel {channel}: {title}") } else { format!("Patched channels {channel} thru {}: {title}", channel + count - 1) },
-                    false,
-                );
-                self.reset_add_form();
-            }
-            Err(e) => self.set_notice(e.to_string(), true),
+        if self.desk.as_mut(cx).add_fixtures(&t, &mode, count, channel, self.add.destination()) {
+            self.reset_add_form(cx);
         }
         self.changed(cx);
     }
 
     pub(in crate::ui) fn remove_fixture(&mut self, channel: u32, cx: &mut Context<Self>) {
-        self.show.remove_fixture(channel);
-        self.selected.remove(&channel);
-        self.engine.programmer.retain(|(c, _), _| *c != channel);
-        self.reset_add_form();
+        self.desk.as_mut(cx).remove_fixture(channel);
+        self.reset_add_form(cx);
         self.changed(cx);
     }
 
     pub(in crate::ui) fn set_protocol(&mut self, protocol: Protocol, cx: &mut Context<Self>) {
-        self.show.output.protocol = protocol;
-        if protocol.is_usb() && self.show.output.usb_port.is_empty() {
-            self.show.output.usb_port = self.serial_ports.first().map(|p| p.path.clone()).unwrap_or_default();
-        }
+        self.desk.as_mut(cx).set_protocol(protocol, self.serial_ports.first().map(|p| p.path.clone()));
         self.changed(cx);
     }
 
     pub(in crate::ui) fn set_usb_port(&mut self, path: String, cx: &mut Context<Self>) {
-        self.show.output.usb_port = path;
+        self.desk.as_mut(cx).show.output.usb_port = path;
         self.changed(cx);
     }
 
     /// Look for serial ports, MIDI outputs and Hue lights again (an
     /// interface plugged in, a light added to the bridge).
     pub(in crate::ui) fn refresh_ports(&mut self, cx: &mut Context<Self>) {
-        if !self.output.is_silent() {
-            self.serial_ports = crate::output::serial::ports();
-            self.midi_ports = crate::output::midi::outputs();
-            self.output.look_for_hue_lights();
-        }
+        let output = &self.desk.read(cx).output;
+        self.serial_ports = output.serial_ports();
+        self.midi_ports = output.midi_outputs();
+        output.look_for_hue_lights();
         cx.notify();
     }
 
     pub(in crate::ui) fn set_msc_format(&mut self, format: MscFormat, cx: &mut Context<Self>) {
-        self.show.output.msc_format = format;
+        self.desk.as_mut(cx).show.output.msc_format = format;
         self.changed(cx);
     }
 
@@ -328,7 +293,7 @@ impl Console {
             self.choose_type(&key, cx);
         }
         if !problems.is_empty() {
-            self.set_notice(problems.join("; "), true);
+            self.desk.as_mut(cx).set_notice(problems.join("; "), true);
         }
         cx.notify();
     }
@@ -340,7 +305,7 @@ impl Console {
     pub(in crate::ui) fn new_fixture_type(&mut self, from: Option<&str>, replaces: bool, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         let key = self.library.new_key();
-        let source = from.and_then(|k| self.show.types.iter().find(|t| t.key == k).cloned().or_else(|| self.library.get(k)));
+        let source = from.and_then(|k| self.desk.read(cx).show.types.iter().find(|t| t.key == k).cloned().or_else(|| self.library.get(k)));
         let t = match &source {
             Some(t) => FixtureType { key, model: format!("{} (copy)", t.model), ..t.clone() },
             None => FixtureType {
@@ -363,13 +328,12 @@ impl Console {
     pub(in crate::ui) fn edit_fixture_type(&mut self, key: &str, patched: bool, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         if key == library::HUE {
-            self.set_notice("A Hue light's controls are fixed by the light", false);
-            cx.notify();
+            self.desk.as_mut(cx).set_notice("A Hue light's controls are fixed by the light", false);
             return;
         }
         let builtin = key.starts_with(library::OWN_PREFIX) || key.starts_with("ofl/");
-        if !builtin && (self.library.is_own(key) || self.show.types.iter().any(|t| t.key == key)) {
-            let t = self.show.types.iter().find(|t| t.key == key).cloned().or_else(|| self.library.get(key));
+        if !builtin && (self.library.is_own(key) || self.desk.read(cx).show.types.iter().any(|t| t.key == key)) {
+            let t = self.desk.read(cx).show.types.iter().find(|t| t.key == key).cloned().or_else(|| self.library.get(key));
             if let Some(t) = t {
                 self.editor = Some(TypeEditor { original: Some(t.clone()), t, replaces: None, mode: 0, open: None });
                 self.menu = None;
@@ -385,7 +349,7 @@ impl Console {
         self.commit_editing(cx);
         if let Some(e) = self.editor.as_mut() {
             f(e);
-            e.mode = e.mode.min(e.t.modes.len().saturating_sub(1));
+            e.keep_mode_in_range();
         }
         cx.notify();
     }
@@ -405,54 +369,16 @@ impl Console {
         self.commit_editing(cx);
         let Some(e) = self.editor.clone() else { return };
         if let Some(p) = e.t.problem() {
-            self.set_notice(p, true);
-            cx.notify();
+            self.desk.as_mut(cx).set_notice(p, true);
             return;
         }
         if let Err(err) = self.library.save(e.t.clone()) {
-            self.set_notice(format!("Not saved: {err}"), true);
+            self.desk.as_mut(cx).set_notice(format!("Not saved: {err}"), true);
             cx.notify();
             return;
         }
         let old_key = e.replaces.clone().unwrap_or_else(|| e.t.key.clone());
-        let moved: Vec<u32> = self.show.patch.iter().filter(|f| f.type_key == old_key).map(|f| f.channel).collect();
-        if !moved.is_empty() {
-            let first = e.t.modes[0].name.clone();
-            let mut renames: Vec<(u32, Param, Param)> = Vec::new();
-            for f in self.show.patch.iter_mut().filter(|f| moved.contains(&f.channel)) {
-                let before = e.original.as_ref().and_then(|o| o.mode(&f.mode));
-                // A fixture follows its mode through a rename.
-                if e.t.mode(&f.mode).is_none()
-                    && let Some(o) = &e.original
-                    && let Some((_, to)) = renamed(&names(&o.modes, |m| &m.name), &names(&e.t.modes, |m| &m.name)).into_iter().find(|(from, _)| *from == f.mode)
-                {
-                    f.mode = to.to_owned();
-                }
-                if let (Some(b), Some(a)) = (before, e.t.mode(&f.mode)) {
-                    for (from, to) in renamed(&names(&b.controls, |c| &c.name), &names(&a.controls, |c| &c.name)) {
-                        renames.push((f.channel, Param::named(from), Param::named(to)));
-                    }
-                }
-                f.type_key = e.t.key.clone();
-                if e.t.mode(&f.mode).is_none() {
-                    f.mode = first.clone();
-                }
-            }
-            // Every value is taken out before any is put back, so one
-            // rename can never land on another's.
-            for cue in &mut self.show.cues {
-                let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some((*channel, *to, cue.moves.get_mut(channel)?.remove(from)?))).collect();
-                for (channel, to, v) in taken {
-                    cue.moves.entry(channel).or_default().insert(to, v);
-                }
-            }
-            let taken: Vec<_> = renames.iter().filter_map(|(channel, from, to)| Some(((*channel, *to), self.engine.programmer.remove(&(*channel, *from))?))).collect();
-            for (key, v) in taken {
-                self.engine.programmer.insert(key, v);
-            }
-            self.show.put_type(e.t.clone());
-            self.show.drop_unused_types();
-            self.set_notice(format!("Saved {}", e.t.title()), false);
+        if self.desk.as_mut(cx).retype(&old_key, &e.t, e.original.as_ref()) {
             self.changed(cx);
         }
         let query = self.add.query.clone();
@@ -476,107 +402,40 @@ impl Console {
     }
 
     pub(in crate::ui) fn editor_add_mode(&mut self, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            let protocol = e.t.modes.get(e.mode).map_or(Speaks::Dmx, |m| m.protocol);
-            let n = e.t.modes.len() + 1;
-            e.t.modes.push(Mode { name: format!("Mode {n}"), protocol, controls: vec![new_control(protocol, &[])], other: Default::default() });
-            e.mode = e.t.modes.len() - 1;
-            e.open = None;
-        });
+        self.edit(cx, |e| e.add_mode());
     }
 
     pub(in crate::ui) fn editor_remove_mode(&mut self, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if e.t.modes.len() > 1 {
-                e.t.modes.remove(e.mode);
-                e.open = None;
-            }
-        });
+        self.edit(cx, |e| e.remove_mode());
     }
 
     pub(in crate::ui) fn editor_protocol(&mut self, protocol: Speaks, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(m) = e.t.modes.get_mut(e.mode) {
-                to_protocol(m, protocol);
-            }
-        });
+        self.edit(cx, |e| e.set_protocol(protocol));
     }
 
     pub(in crate::ui) fn editor_add_control(&mut self, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(m) = e.t.modes.get_mut(e.mode) {
-                let c = new_control(m.protocol, &m.controls);
-                m.controls.push(c);
-            }
-        });
+        self.edit(cx, |e| e.add_control());
     }
 
     pub(in crate::ui) fn editor_remove_control(&mut self, c: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(m) = e.t.modes.get_mut(e.mode)
-                && c < m.controls.len()
-            {
-                m.controls.remove(c);
-                e.open = None;
-            }
-        });
+        self.edit(cx, |e| e.remove_control(c));
     }
 
     /// A DMX control on one, two or three channels from its first.
     pub(in crate::ui) fn editor_bits(&mut self, c: usize, channels: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) else { return };
-            let Address::Dmx(ch) = &control.address else { return };
-            let first = ch.first().copied().unwrap_or(1);
-            let old = control.steps();
-            control.address = Address::Dmx((first..first + channels as u16).collect());
-            // Defaults and ranges keep their place in the travel.
-            let new = control.steps();
-            let scale = |v: u32| ((v as f64 / old as f64) * new as f64).round() as u32;
-            control.default = scale(control.default);
-            for r in &mut control.ranges {
-                r.from = scale(r.from);
-                r.to = if r.to == old { new } else { scale(r.to + 1).saturating_sub(1).max(r.from) };
-            }
-        });
+        self.edit(cx, |e| e.set_bits(c, channels));
     }
 
     pub(in crate::ui) fn editor_midi_kind(&mut self, c: usize, kind: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) else { return };
-            let n = match control.address {
-                Address::Midi(Midi::Cc(n) | Midi::Note(n)) => n,
-                _ => 0,
-            };
-            control.address = Address::Midi(match kind {
-                0 => Midi::Cc(n),
-                1 => Midi::Note(n),
-                2 => Midi::Program,
-                _ => Midi::Pitch,
-            });
-            control.default = control.default.min(control.steps());
-            control.ranges.clear();
-        });
+        self.edit(cx, |e| e.set_midi_kind(c, kind));
     }
 
     pub(in crate::ui) fn editor_add_range(&mut self, c: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) {
-                let from = control.ranges.last().map_or(0, |r| (r.to + 1).min(control.steps()));
-                control.ranges.push(Range { from, to: control.steps(), label: String::new(), other: Default::default() });
-                e.open = Some(c);
-            }
-        });
+        self.edit(cx, |e| e.add_range(c));
     }
 
     pub(in crate::ui) fn editor_remove_range(&mut self, c: usize, r: usize, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c))
-                && r < control.ranges.len()
-            {
-                control.ranges.remove(r);
-            }
-        });
+        self.edit(cx, |e| e.remove_range(c, r));
     }
 
     pub(in crate::ui) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
@@ -586,150 +445,18 @@ impl Console {
     }
 
     pub(in crate::ui) fn pick_attribute(&mut self, c: usize, a: Attribute, cx: &mut Context<Self>) {
-        self.edit(cx, |e| {
-            if let Some(control) = e.t.modes.get_mut(e.mode).and_then(|m| m.controls.get_mut(c)) {
-                control.attribute = a;
-            }
-        });
+        self.edit(cx, |e| e.set_attribute(c, a));
         self.menu = None;
     }
 
     /// What an editor field holds.
     pub(in crate::ui) fn editor_text(&self, field: EditorField) -> String {
-        let Some(e) = &self.editor else { return String::new() };
-        let mode = e.t.modes.get(e.mode);
-        let control = |c: usize| mode.and_then(|m| m.controls.get(c));
-        match field {
-            EditorField::Manufacturer => e.t.manufacturer.clone(),
-            EditorField::Model => e.t.model.clone(),
-            EditorField::ModeName => mode.map(|m| m.name.clone()).unwrap_or_default(),
-            EditorField::ControlName(c) => control(c).map(|c| c.name.clone()).unwrap_or_default(),
-            EditorField::ControlChannel(c) => control(c)
-                .and_then(|c| match &c.address {
-                    Address::Dmx(ch) => ch.first().map(u16::to_string),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            EditorField::ControlDefault(c) => control(c)
-                .map(|c| match c.address {
-                    // An OSC default is in its own units.
-                    Address::Osc { min, max, .. } => format!("{}", ((min + (max - min) * c.default_level() as f32) * 1000.0).round() / 1000.0),
-                    _ => c.default.to_string(),
-                })
-                .unwrap_or_default(),
-            EditorField::OscPath(c) => control(c)
-                .and_then(|c| match &c.address {
-                    Address::Osc { path, .. } => Some(path.clone()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            EditorField::OscMin(c) | EditorField::OscMax(c) => control(c)
-                .and_then(|c| match c.address {
-                    Address::Osc { min, max, .. } => Some(if matches!(field, EditorField::OscMin(_)) { min } else { max }.to_string()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            EditorField::MidiNumber(c) => control(c)
-                .and_then(|c| match c.address {
-                    Address::Midi(Midi::Cc(n) | Midi::Note(n)) => Some(n.to_string()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            EditorField::RangeFrom(c, r) => control(c).and_then(|c| c.ranges.get(r)).map(|r| r.from.to_string()).unwrap_or_default(),
-            EditorField::RangeTo(c, r) => control(c).and_then(|c| c.ranges.get(r)).map(|r| r.to.to_string()).unwrap_or_default(),
-            EditorField::RangeLabel(c, r) => control(c).and_then(|c| c.ranges.get(r)).map(|r| r.label.clone()).unwrap_or_default(),
-        }
+        self.editor.as_ref().map(|e| e.text(field)).unwrap_or_default()
     }
 
     /// Apply what was typed into an editor field.
     pub(in crate::ui) fn apply_editor_field(&mut self, field: EditorField, text: &str) -> Result<(), String> {
-        let Some(e) = self.editor.as_mut() else { return Ok(()) };
-        let whole = |what: &str, max: u32| -> Result<u32, String> { text.parse::<u32>().ok().filter(|n| *n <= max).ok_or_else(|| format!("{what}: 0 to {max}")) };
-        match field {
-            EditorField::Manufacturer => e.t.manufacturer = text.into(),
-            EditorField::Model => {
-                if text.is_empty() {
-                    return Err("a model name".into());
-                }
-                e.t.model = text.into();
-            }
-            _ => {
-                let Some(mode) = e.t.modes.get_mut(e.mode) else { return Ok(()) };
-                if field == EditorField::ModeName {
-                    if text.is_empty() {
-                        return Err("a mode name".into());
-                    }
-                    mode.name = text.into();
-                    return Ok(());
-                }
-                let c = match field {
-                    EditorField::ControlName(c)
-                    | EditorField::ControlChannel(c)
-                    | EditorField::ControlDefault(c)
-                    | EditorField::OscPath(c)
-                    | EditorField::OscMin(c)
-                    | EditorField::OscMax(c)
-                    | EditorField::MidiNumber(c)
-                    | EditorField::RangeFrom(c, _)
-                    | EditorField::RangeTo(c, _)
-                    | EditorField::RangeLabel(c, _) => c,
-                    _ => return Ok(()),
-                };
-                let Some(control) = mode.controls.get_mut(c) else { return Ok(()) };
-                let steps = control.steps();
-                match field {
-                    EditorField::ControlName(_) => {
-                        if text.is_empty() {
-                            return Err("a control name".into());
-                        }
-                        control.name = text.into();
-                    }
-                    EditorField::ControlChannel(_) => {
-                        let first = text.parse::<u16>().ok().filter(|n| (1..=512).contains(n)).ok_or("channel: 1 to 512")?;
-                        if let Address::Dmx(ch) = &mut control.address {
-                            let n = ch.len().max(1) as u16;
-                            *ch = (first..first + n).collect();
-                        }
-                    }
-                    EditorField::ControlDefault(_) => {
-                        control.default = match control.address {
-                            Address::Osc { min, max, .. } => {
-                                let v: f32 = text.parse().ok().filter(|v: &f32| v.is_finite()).ok_or("a number")?;
-                                if max == min { 0 } else { control.step(((v - min) / (max - min)) as f64) }
-                            }
-                            _ => whole("default", steps)?,
-                        };
-                    }
-                    EditorField::OscPath(_) => {
-                        if let Address::Osc { path, .. } = &mut control.address {
-                            *path = if text.starts_with('/') { text.into() } else { format!("/{text}") };
-                        }
-                    }
-                    EditorField::OscMin(_) | EditorField::OscMax(_) => {
-                        let v: f32 = text.parse().ok().filter(|v: &f32| v.is_finite()).ok_or("a number")?;
-                        if let Address::Osc { min, max, .. } = &mut control.address {
-                            if matches!(field, EditorField::OscMin(_)) { *min = v } else { *max = v }
-                        }
-                    }
-                    EditorField::MidiNumber(_) => {
-                        let n = whole("number", 127)? as u8;
-                        if let Address::Midi(Midi::Cc(x) | Midi::Note(x)) = &mut control.address {
-                            *x = n;
-                        }
-                    }
-                    EditorField::RangeFrom(_, r) | EditorField::RangeTo(_, r) | EditorField::RangeLabel(_, r) => {
-                        let Some(range) = control.ranges.get_mut(r) else { return Ok(()) };
-                        match field {
-                            EditorField::RangeFrom(..) => range.from = whole("from", steps)?,
-                            EditorField::RangeTo(..) => range.to = whole("to", steps)?,
-                            _ => range.label = text.into(),
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
+        self.editor.as_mut().map_or(Ok(()), |e| e.apply(field, text))
     }
 }
 
@@ -738,32 +465,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_controls_and_protocol_changes() {
-        let a = new_control(Speaks::Dmx, &[]);
-        let b = new_control(Speaks::Dmx, &[Control::dmx("A", Attribute::Pan, vec![1, 2])]);
-        assert_eq!((a.address, b.address), (Address::Dmx(vec![1]), Address::Dmx(vec![3])));
-        let mut m = Mode { name: "M".into(), protocol: Speaks::Dmx, controls: vec![Control::dmx("Dim", Attribute::Intensity, vec![1])], other: Default::default() };
-        to_protocol(&mut m, Speaks::Midi);
-        assert_eq!((m.controls[0].name.as_str(), m.controls[0].attribute), ("Dim", Attribute::Intensity), "keeps its name and what it does");
-        assert_eq!(m.controls[0].address, Address::Midi(Midi::Cc(1)));
-        assert!(m.problem().is_none());
-        assert_eq!(mode_label(&m), "M (MIDI)");
-        assert_eq!(fixtures_dir(Some(Path::new("/c/airsplice-lighting/working.airsplice"))), Some(PathBuf::from("/c/airsplice-lighting/fixtures")));
+    fn the_add_form_follows_the_mode_and_universe_to_the_next_free_address() {
+        let mut show = Show::default();
+        let dimmer = Library::new(None).get("airsplice/dimmer").expect("the dimmer");
+        show.add_fixtures(&dimmer, &dimmer.modes[0].name, 4, 1, Destination::Dmx { universe: 1, address: 1 }).unwrap();
+        let mut form = AddForm::default();
+        form.choose(dimmer.clone(), &show, &["Synth".into()]);
+        assert_eq!((form.mode, form.address, form.midi_port.as_str()), (0, 5, ""), "after the four patched; not MIDI");
+        form.set_universe(2, &show);
+        assert_eq!(form.address, 1);
+        form.reset(&show);
+        assert_eq!((form.channel, form.address), (5, 1));
+        let midi = FixtureType { key: "own/m".into(), manufacturer: String::new(), model: "M".into(), modes: vec![Mode { name: "M".into(), protocol: Speaks::Midi, controls: vec![super::super::type_editor::new_control(Speaks::Midi, &[])], other: Default::default() }], other: Default::default() };
+        form.choose(midi, &show, &["Synth".into(), "Other".into()]);
+        assert_eq!(form.midi_port, "Synth", "the first MIDI output when none was chosen");
+        assert_eq!(form.destination(), Destination::Midi { port: "Synth".into(), channel: 1 });
     }
 
     #[test]
-    fn only_a_name_changed_in_place_is_a_rename() {
-        let was = ["Intensity", "Red", "Green", "Blue"];
-        assert_eq!(renamed(&was, &["Dimmer", "Red", "Green", "Blue"]), [("Intensity", "Dimmer")]);
-        assert_eq!(renamed(&was, &["Level", "R", "Green", "Blue"]), [("Intensity", "Level"), ("Red", "R")]);
-        // One taken out: the rest moved up a place and are who they were.
-        assert_eq!(renamed(&was, &["Red", "Green", "Blue"]), []);
-        // One added, at either end.
-        assert_eq!(renamed(&was, &["Intensity", "Red", "Green", "Blue", "White"]), []);
-        // Moved about, and two that swapped names.
-        assert_eq!(renamed(&was, &["Red", "Intensity", "Green", "Blue"]), []);
-        // One taken out and another added in the same edit: Intensity is
-        // not Red, and Blue is not White.
-        assert_eq!(renamed(&was, &["Red", "Green", "Blue", "White"]), []);
+    fn hue_lights_are_patched_all_or_none_and_named_as_their_lights() {
+        use crate::output::hue::Kind;
+        let hue = Library::new(None).get(library::HUE).expect("the Hue type");
+        let light = |id: &str, name: &str, kind| ("b1".to_string(), Light { id: id.into(), name: name.into(), kind, mirek: (153, 500) });
+        let lights = [light("c", "Floor", Kind::Color), light("w", "Porch", Kind::White)];
+        let mut form = AddForm::default();
+        let show = Show::default();
+        assert_eq!(form.patch_hue_lights(&show, &lights).err().as_deref(), Some("Choose a fixture type first"));
+        form.choose(hue, &show, &[]);
+        assert_eq!(form.patch_hue_lights(&show, &lights).err().as_deref(), Some("Choose the lights to add first"));
+        form.lights = [("b1".to_string(), "c".to_string()), ("b1".to_string(), "w".to_string())].into();
+        form.channel = 7;
+        let (patched, said) = form.patch_hue_lights(&show, &lights).unwrap();
+        assert_eq!(said, "Patched channels 7 thru 8: Hue lights");
+        assert_eq!(patched.patch.iter().map(|f| (f.channel, f.name.as_str(), f.mode.as_str())).collect::<Vec<_>>(), [(7, "Floor", "Color"), (8, "Porch", "White")]);
+        assert!(form.lights.is_empty(), "the lights chosen are cleared");
+        assert!(show.patch.is_empty(), "the show given is left as it was");
+    }
+
+    #[test]
+    fn fixture_types_made_here_are_kept_beside_the_working_show() {
+        assert_eq!(fixtures_dir(Some(Path::new("/c/airsplice-lighting/working.airsplice"))), Some(PathBuf::from("/c/airsplice-lighting/fixtures")));
     }
 }

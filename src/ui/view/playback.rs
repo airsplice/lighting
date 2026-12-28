@@ -3,14 +3,15 @@
 use super::*;
 
 impl Console {
-    pub(super) fn render_playback(&self, cx: &mut Context<Self>) -> AnyElement {
-        let now = self.now();
-        let active = self.engine.active_cue(&self.show);
-        let pending = self.engine.pending(&self.show);
+    pub(super) fn render_playback(&self, cx: &Context<Self>) -> AnyElement {
+        let desk = self.desk.read(cx);
+        let now = self.now(cx);
+        let active = desk.engine.active_cue(&desk.show);
+        let pending = desk.engine.pending(&desk.show);
         let describe = |c: Option<&crate::show::Cue>| c.map_or("None".to_string(), |c| if c.label.is_empty() { c.number.to_string() } else { format!("{}  {}", c.number, c.label) });
-        let progress = self.engine.progress(now);
-        let master = self.engine.grand_master;
-        let blackout = self.engine.blackout;
+        let progress = desk.engine.progress(now);
+        let master = desk.engine.grand_master;
+        let blackout = desk.engine.blackout;
         div()
             .h(px(64.))
             .flex_none()

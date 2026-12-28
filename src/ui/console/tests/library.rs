@@ -20,30 +20,30 @@ fn a_library_fixture_is_patched_and_dimmed_with_the_shared_intensity(cx: &mut gp
     // Its modes: 1, 2 or 4 channels; the 4-channel one.
     click(cx, "add-mode-2", Modifiers::none());
     view.update(cx, |c, cx| c.add_fixtures(cx));
-    let (key, mode, at) = view.read_with(cx, |c, _| {
-        let f = &c.show.patch[0];
+    let (key, mode, at) = view.read_with(cx, |c, cx| {
+        let f = &c.desk.read(cx).show.patch[0];
         (f.type_key.clone(), f.mode.clone(), f.at.clone())
     });
     assert_eq!((key.as_str(), mode.as_str(), at), ("ofl/generic/4-channel-dimmer-pack", "4-channel", Destination::Dmx { universe: 1, address: 1 }));
-    assert_eq!(view.read_with(cx, |c, _| c.show.types.len()), 1, "its type is kept with the show");
+    assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).show.types.len()), 1, "its type is kept with the show");
     // One Intensity stands for its four dimmers.
     view.update(cx, |c, cx| {
-        c.selected = [1].into();
+        c.desk.as_mut(cx).selected = [1].into();
         cx.notify();
     });
-    assert_eq!(view.read_with(cx, |c, _| c.selected_params()), vec![Param::INTENSITY]);
+    assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).selected_params()), vec![Param::INTENSITY]);
     cx.simulate_keystrokes("secondary-1");
     cx.simulate_keystrokes("f");
-    view.update(cx, |c, _| c.push_frame());
+    view.update(cx, |c, cx| c.desk.as_mut(cx).push_frame());
     assert_eq!((1..=4).map(|a| dmx(&view, cx, a)).collect::<Vec<_>>(), [255; 4]);
     // Recorded into a cue under its controls' own names.
     cx.simulate_keystrokes("secondary-r");
-    let moves = view.read_with(cx, |c, _| c.show.cues[0].moves[&1].keys().map(|p| p.name()).collect::<Vec<_>>());
+    let moves = view.read_with(cx, |c, cx| c.desk.read(cx).show.cues[0].moves[&1].keys().map(|p| p.name()).collect::<Vec<_>>());
     assert_eq!(moves, ["Dimmer 1", "Dimmer 2", "Dimmer 3", "Dimmer 4"]);
 }
 
 #[gpui::test]
-fn named_ranges_are_buttons_and_colors_reach_every_pixel(cx: &mut gpui::TestAppContext) {
+fn named_ranges_are_buttons(cx: &mut gpui::TestAppContext) {
     let (view, cx) = console(cx, None);
     view.update(cx, |c, cx| {
         let mut show = Show::default();
@@ -52,23 +52,17 @@ fn named_ranges_are_buttons_and_colors_reach_every_pixel(cx: &mut gpui::TestAppC
         let bar = FixtureTypeBuilder::bar(3);
         show.add_fixtures(&strobe, &strobe.modes[0].name.clone(), 1, 1, Destination::Dmx { universe: 1, address: 1 }).unwrap();
         show.add_fixtures(&bar, "9 channels", 1, 2, Destination::Dmx { universe: 1, address: 20 }).unwrap();
-        c.load_show(show);
-        c.selected = [1].into();
+        c.load_show(show, cx);
+        c.desk.as_mut(cx).selected = [1].into();
         cx.notify();
     });
     cx.run_until_parked();
-    let ranged = view.read_with(cx, |c, _| c.selected_params().into_iter().filter(|p| !c.info(*p).ranges.is_empty()).collect::<Vec<_>>());
+    let ranged = view.read_with(cx, |c, cx| c.desk.read(cx).selected_params().into_iter().filter(|p| !c.desk.read(cx).info(*p).ranges.is_empty()).collect::<Vec<_>>());
     assert!(!ranged.is_empty(), "the gobo wheel has named ranges");
-    let range = view.read_with(cx, |c, _| c.info(ranged[0]).ranges[1].clone());
+    let range = view.read_with(cx, |c, cx| c.desk.read(cx).info(ranged[0]).ranges[1].clone());
     click_at(cx, format!("range {}", range.label));
-    assert!(view.read_with(cx, |c, _| c.shown_value(ranged[0]).is_some_and(|v| range.contains(v))), "the button sets a level inside its range");
-    // The bar: the picker colors all three pixels.
-    view.update(cx, |c, cx| {
-        c.selected = [2].into();
-        c.set_rgb([1.0, 0.0, 0.5], cx);
-        c.set_param(Param::INTENSITY, 1.0, cx);
-    });
-    assert_eq!((20..29).map(|a| dmx(&view, cx, a)).collect::<Vec<_>>(), [255, 0, 128, 255, 0, 128, 255, 0, 128]);
+    assert!(view.read_with(cx, |c, cx| c.desk.read(cx).shown_value(ranged[0]).is_some_and(|v| range.contains(v))), "the button sets a level inside its range");
+    // The bar's colors are the desk's (`the_picker_colors_every_pixel_of_a_bar`).
 }
 
 #[gpui::test]
@@ -92,21 +86,22 @@ fn a_fixture_type_made_in_the_editor_sends_osc(cx: &mut gpui::TestAppContext) {
     assert_eq!((t.model.as_str(), t.modes[0].protocol, t.modes[0].controls[1].attribute), ("Hazer", Speaks::Osc, Attribute::Red));
     assert_eq!(t.problem(), None);
     click(cx, "editor-save", Modifiers::none());
+    view.read_with(cx, |c, _| c.library.flush());
     assert!(dir.join("fixtures").read_dir().unwrap().count() == 1, "kept beside the working show");
     // Chosen, ready to add over OSC.
     assert_eq!(view.read_with(cx, |c, _| c.add.t.as_ref().map(|t| t.key.clone())), Some(t.key.clone()));
     view.update(cx, |c, cx| c.add_fixtures(cx));
-    let (at, sent) = view.read_with(cx, |c, _| {
+    let (at, sent) = view.read_with(cx, |c, cx| {
         let mut e = Engine::new();
         e.programmer.insert((1, Param::named("Control 2")), 0.5);
-        (c.show.patch[0].at.clone(), e.render(&c.show, 0.0).osc)
+        (c.desk.read(cx).show.patch[0].at.clone(), e.render(&c.desk.read(cx).show, 0.0).osc)
     });
     assert_eq!(at, Destination::Osc { host: "127.0.0.1".into(), port: 9000 });
     assert!(sent.contains(&("127.0.0.1".into(), 9000, "/control/2".into(), 0.5)), "{sent:?}");
 
     // Renamed in the editor, the cues keep its values.
     view.update(cx, |c, cx| {
-        c.selected = [1].into();
+        c.desk.as_mut(cx).selected = [1].into();
         c.set_param(Param::named("Control 2"), 0.25, cx);
     });
     cx.simulate_keystrokes("secondary-r");
@@ -116,13 +111,13 @@ fn a_fixture_type_made_in_the_editor_sends_osc(cx: &mut gpui::TestAppContext) {
     cx.simulate_input("Haze");
     cx.simulate_keystrokes("enter");
     click(cx, "editor-save", Modifiers::none());
-    let moves = view.read_with(cx, |c, _| c.show.cues[0].moves[&1].clone());
+    let moves = view.read_with(cx, |c, cx| c.desk.read(cx).show.cues[0].moves[&1].clone());
     assert_eq!(moves.get(&Param::named("Haze")), Some(&0.25), "{moves:?}");
     // A problem stops a save and says why.
     click(cx, "patch-type 1", Modifiers::none());
     view.update(cx, |c, cx| c.edit(cx, |e| e.t.modes[0].controls[1].name = e.t.modes[0].controls[0].name.clone()));
     click(cx, "editor-save", Modifiers::none());
-    let notice = view.read_with(cx, |c, _| c.notice.clone()).unwrap();
+    let notice = view.read_with(cx, |c, cx| c.desk.read(cx).notice.clone()).unwrap();
     assert!(notice.1 && notice.0.contains("two controls are called"), "{notice:?}");
     click(cx, "editor-cancel", Modifiers::none());
     assert!(view.read_with(cx, |c, _| c.editor.is_none()));
@@ -138,11 +133,11 @@ fn editing_a_patched_library_type_moves_its_fixtures_onto_the_copy(cx: &mut gpui
     cx.simulate_input("Wash");
     cx.simulate_keystrokes("enter");
     click(cx, "editor-save", Modifiers::none());
-    let (keys, types) = view.read_with(cx, |c, _| (c.show.patch.iter().filter(|f| (11..=14).contains(&f.channel)).map(|f| f.type_key.clone()).collect::<Vec<_>>(), c.show.types.len()));
+    let (keys, types) = view.read_with(cx, |c, cx| (c.desk.read(cx).show.patch.iter().filter(|f| (11..=14).contains(&f.channel)).map(|f| f.type_key.clone()).collect::<Vec<_>>(), c.desk.read(cx).show.types.len()));
     assert!(keys.iter().all(|k| k.starts_with("own/") && *k == keys[0]), "all four washes: {keys:?}");
     assert_eq!(types, 3, "the built-in RGBW it replaced is gone from the show");
     // Their cues are untouched: same control names.
-    assert_eq!(view.read_with(cx, |c, _| c.show.cues[0].moves[&11][&Param::RED]), 1.0);
+    assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).show.cues[0].moves[&11][&Param::RED]), 1.0);
 }
 
 #[gpui::test]
@@ -150,16 +145,16 @@ fn removing_a_control_from_a_patched_type_leaves_cue_values_where_they_are(cx: &
     let (view, cx) = console(cx, None);
     with_demo(&view, cx);
     cx.simulate_keystrokes("secondary-2");
-    let before = view.read_with(cx, |c, _| c.show.cues.iter().map(|q| q.moves.get(&11).cloned()).collect::<Vec<_>>());
+    let before = view.read_with(cx, |c, cx| c.desk.read(cx).show.cues.iter().map(|q| q.moves.get(&11).cloned()).collect::<Vec<_>>());
     assert!(before.iter().flatten().any(|m| m.len() > 1), "the washes have several values in a cue: {before:?}");
     click(cx, "patch-type 11", Modifiers::none());
     let first = view.read_with(cx, |c, _| c.editor.as_ref().unwrap().t.modes[0].controls[0].name.clone());
     view.update(cx, |c, cx| c.editor_remove_control(0, cx));
     click(cx, "editor-save", Modifiers::none());
-    let (after, controls) = view.read_with(cx, |c, _| {
-        let f = c.show.patch.iter().find(|f| f.channel == 11).unwrap();
-        let names: Vec<String> = c.show.types.iter().find(|t| t.key == f.type_key).unwrap().mode(&f.mode).unwrap().controls.iter().map(|c| c.name.clone()).collect();
-        (c.show.cues.iter().map(|q| q.moves.get(&11).cloned()).collect::<Vec<_>>(), names)
+    let (after, controls) = view.read_with(cx, |c, cx| {
+        let f = c.desk.read(cx).show.patch.iter().find(|f| f.channel == 11).unwrap();
+        let names: Vec<String> = c.desk.read(cx).show.types.iter().find(|t| t.key == f.type_key).unwrap().mode(&f.mode).unwrap().controls.iter().map(|c| c.name.clone()).collect();
+        (c.desk.read(cx).show.cues.iter().map(|q| q.moves.get(&11).cloned()).collect::<Vec<_>>(), names)
     });
     assert!(!controls.contains(&first), "{first} is gone from the type: {controls:?}");
     assert_eq!(after, before, "no value moved to another control");

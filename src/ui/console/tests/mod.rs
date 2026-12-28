@@ -15,13 +15,17 @@ mod remote;
 pub(super) use gpui::{Modifiers, VisualTestContext, px};
 
 pub(super) use super::*;
+pub(super) use crate::engine::{self, Look};
 pub(super) use crate::show::Cue;
 
 pub(super) fn console(cx: &mut gpui::TestAppContext, store: Option<PathBuf>) -> (gpui::Entity<Console>, &mut VisualTestContext) {
     cx.update(bind_keys);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut c = Console::new(store, Output::silent(), window, cx);
-        c.fake_now = Some(0.0);
+        let mut c = Console::new(store, Output::manual(), window, cx);
+        c.desk.as_mut(cx).fake_now = Some(0.0);
+        // As a console a moment after launch has it.
+        c.library.wait_for_ofl();
+        c.search_library("");
         c
     });
     // A test window's first frame takes no clicks; a real one is drawn
@@ -33,14 +37,14 @@ pub(super) fn console(cx: &mut gpui::TestAppContext, store: Option<PathBuf>) -> 
 
 pub(super) fn with_demo(view: &gpui::Entity<Console>, cx: &mut VisualTestContext) {
     view.update(cx, |c, cx| {
-        c.load_show(Show::demo());
+        c.load_show(Show::demo(), cx);
         cx.notify();
     });
     cx.run_until_parked();
 }
 
 pub(super) fn set_time(view: &gpui::Entity<Console>, cx: &mut VisualTestContext, t: f64) {
-    view.update(cx, |c, _| c.fake_now = Some(t));
+    view.update(cx, |c, cx| c.desk.as_mut(cx).fake_now = Some(t));
 }
 
 pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str, modifiers: Modifiers) {
@@ -53,14 +57,18 @@ pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str, modifier
     cx.run_until_parked();
 }
 
-/// Universe 1's level at `address`, as the DMX thread would send it.
+/// Universe 1's level at `address`, as it goes out: in the Art-Net
+/// packets the output puts on the network at its next send.
 pub(super) fn dmx(view: &gpui::Entity<Console>, cx: &mut VisualTestContext, address: usize) -> u8 {
-    view.read_with(cx, |c, _| c.output.frame().universes.get(&1).map_or(0, |u| u[address - 1]))
+    view.read_with(cx, |c, cx| {
+        c.desk.read(cx).output.send_now();
+        crate::desk::tests::artnet(&c.desk.read(cx).output.take_sent(), 1).map_or(0, |slots| slots[address - 1])
+    })
 }
 
 /// The programmer's value of `param` on `channel`.
 pub(super) fn programmed(view: &gpui::Entity<Console>, cx: &mut VisualTestContext, channel: u32, param: Param) -> Option<f32> {
-    view.read_with(cx, |c, _| c.engine.programmer.get(&(channel, param)).copied())
+    view.read_with(cx, |c, cx| c.desk.read(cx).engine.programmer.get(&(channel, param)).copied())
 }
 
 pub(super) fn close(a: Option<f32>, b: f32) -> bool {

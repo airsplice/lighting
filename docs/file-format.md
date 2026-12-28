@@ -86,6 +86,7 @@ when that name is taken) and the console starts empty, saying so.
 |---|---|
 | `protocol` | `artnet`, `sacn`, `usb_pro` (an Enttec DMX USB Pro or an interface speaking its protocol) or `open_dmx` (an FTDI Open DMX cable) |
 | `dmx_host` | an IP address (optionally with a port) to send Art-Net or sACN to; absent to broadcast Art-Net or multicast sACN |
+| `dmx_interface` | the network interface Art-Net broadcast and sACN multicast go out of, by name (`en0`) or IPv4 address; absent for Art-Net on every network and sACN where the computer routes multicast |
 | `usb_port` | the USB interface's serial port |
 | `usb_universe` | the universe the USB interface sends; absent for 1 |
 | `osc_host`, `osc_port` | where cues' OSC goes |

@@ -1,6 +1,7 @@
 //! The user interface, in airsplice-player's design language.
 
-pub mod color;
+// Color arithmetic, which needs no window.
+pub use crate::color;
 pub mod console;
 mod view;
 

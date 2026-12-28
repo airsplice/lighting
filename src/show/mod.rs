@@ -201,6 +201,11 @@ pub struct OutputSettings {
     /// group, which is what nodes listen to out of the box.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dmx_host: String,
+    /// The network interface Art-Net broadcast and sACN multicast go out
+    /// of, by its name (`en0`, `eth0`) or its IPv4 address. Empty: Art-Net
+    /// to every network, and sACN where the system routes multicast.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub dmx_interface: String,
     /// The USB interface's serial port, for USB Pro and Open DMX.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub usb_port: String,
@@ -223,6 +228,7 @@ impl Default for OutputSettings {
         OutputSettings {
             protocol: Protocol::ArtNet,
             dmx_host: String::new(),
+            dmx_interface: String::new(),
             usb_port: String::new(),
             usb_universe: 1,
             osc_host: "127.0.0.1".into(),
