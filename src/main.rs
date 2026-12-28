@@ -36,7 +36,7 @@ fn main() {
     airsplice_memory::return_large_blocks();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     // The show being worked on is kept here between launches.
-    let store = dirs::config_dir().map(|d| d.join("airsplice-lighting").join("working.json"));
+    let store = airsplice_file::store::config_dir(dirs::config_dir()).map(|d| d.join("airsplice-lighting").join("working.json"));
 
     let cid = airsplice_lighting::output::cid::path(store.as_deref());
 
