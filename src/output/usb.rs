@@ -209,6 +209,7 @@ mod tests {
     }
 
     /// Wait up to `limit` for `f` to hold.
+    #[cfg(unix)]
     fn within(limit: Duration, f: impl Fn() -> bool) -> bool {
         let until = Instant::now() + limit;
         while !f() && Instant::now() < until {
