@@ -68,7 +68,7 @@ use crate::desk::Desk;
 use crate::engine::Engine;
 use crate::output::Output;
 use crate::show::library::Library;
-use crate::show::{self, CueNumber, MscFormat, Param, Protocol, Show};
+use crate::show::{self, CueNumber, Drives, Effect, MscFormat, Param, Preset, Protocol, Show};
 use airsplice_fixture::Destination;
 
 actions!(
@@ -172,12 +172,17 @@ pub struct Console {
     pub(super) live: LiveGrid,
     /// Playback was moving at the last tick, so the view is redrawn.
     was_busy: bool,
+    /// Ticks since the view was redrawn for an effect alone.
+    effect_ticks: u32,
     /// Why DMX was not going out at the last tick, so the status bar is
     /// redrawn when that changes (the DMX thread died, was stuck, or
     /// recovered) with nothing else moving.
     dmx_error: Option<String>,
     _ticker: Task<()>,
 }
+
+/// The window is redrawn for a running effect once in this many ticks.
+const EFFECT_REDRAW: u32 = 3;
 
 /// What the Live view keeps between frames to draw only the rows in sight.
 #[derive(Default)]
@@ -248,6 +253,7 @@ impl Console {
             saves: files::Saves::default(),
             live: LiveGrid::default(),
             was_busy: false,
+            effect_ticks: 0,
             dmx_error: None,
             _ticker: ticker,
         };
@@ -302,13 +308,21 @@ impl Console {
     /// waits for it: fades, follows and the remote are the DMX thread's.
     fn tick(&mut self, cx: &mut Context<Self>) {
         // The desk says it changed only when playback moved or is moving.
-        let busy = self.desk.update(cx, |d, cx| {
+        let (busy, animating) = self.desk.update(cx, |d, cx| {
             let busy = d.tick();
             if d.take_news() || busy {
                 cx.notify();
             }
-            busy
-        }) || self.pointer.drag.is_some();
+            (busy, d.animating())
+        });
+        let busy = busy || self.pointer.drag.is_some();
+        // An effect alone moves the levels shown for as long as it runs,
+        // which may be all night: the window follows it at a third of the
+        // output's rate, which reads as moving and leaves the rest of the
+        // time to everything else. What goes out is the DMX thread's, at
+        // every interval.
+        self.effect_ticks = if animating { (self.effect_ticks + 1) % EFFECT_REDRAW } else { 0 };
+        let effect_due = animating && self.effect_ticks == 0;
         self.keep_stage(false, cx);
         // The Open Fixture Library, read off this thread, is in the search.
         for problem in self.library.take_problems() {
@@ -321,7 +335,7 @@ impl Console {
         let dmx_error = self.desk.read(cx).output.dmx_error();
         let dmx_changed = dmx_error != self.dmx_error;
         self.dmx_error = dmx_error;
-        if arrived || dmx_changed || self.tick_hue(cx) || busy || self.was_busy {
+        if arrived || dmx_changed || self.tick_hue(cx) || busy || self.was_busy || effect_due {
             cx.notify();
         }
         self.was_busy = busy;

@@ -12,6 +12,12 @@
 //! The programmer holds what the designer sets by hand. Its values are on
 //! stage over playback until recorded or cleared.
 //!
+//! Effects run over all of that: a cue's start when it goes and come in
+//! over its fade, track through later cues until one stops or replaces
+//! them, and go out over that cue's fade; ones started by hand run at once.
+//! What they do at a moment is worked out from the time alone, at every
+//! render (`Engine::animated`), under the grand master and blackout.
+//!
 //! Every function takes the time (`now`, in seconds) rather than reading a
 //! clock, so playback is exact and testable.
 
@@ -24,7 +30,8 @@ use serde::{Deserialize, Serialize};
 
 use airsplice_fixture::Attribute;
 
-use crate::show::{Cue, CueNumber, Param, Show};
+use crate::show::effect::{Motion, Started};
+use crate::show::{Cue, CueNumber, Drives, Effect, Param, Show, Slot};
 
 /// A channel's parameter.
 pub type Key = (u32, Param);
@@ -37,6 +44,124 @@ pub const FOLLOW_CATCH_UP: f64 = 0.5;
 
 /// Seconds BACK and RELEASE take.
 pub const BACK_TIME: f64 = 1.0;
+
+/// An effect running on one fixture: the effect, and the fixture's place in
+/// its list.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub effect: Arc<Effect>,
+    pub place: usize,
+    /// Made from the effect's data: the same for the same effect wherever
+    /// it was read from, so telling two apart never compares their lists.
+    id: u64,
+}
+
+impl PartialEq for Run {
+    fn eq(&self, other: &Run) -> bool {
+        self.id == other.id && self.place == other.place
+    }
+}
+
+impl Run {
+    pub fn drives(&self) -> Drives {
+        self.effect.drives()
+    }
+
+    /// Whether this is the same effect as `other`, on whichever fixture.
+    pub fn is(&self, other: &Run) -> bool {
+        self.id == other.id
+    }
+}
+
+/// `effect` on each of its fixtures.
+pub fn runs(effect: &Arc<Effect>) -> impl Iterator<Item = (u32, Run)> + '_ {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (effect.preset, effect.rate.to_bits(), effect.size.to_bits(), effect.spread.to_bits(), effect.phase.to_bits(), &effect.channels).hash(&mut hasher);
+    let id = hasher.finish();
+    effect.channels.iter().enumerate().map(move |(place, channel)| (*channel, Run { effect: effect.clone(), place, id }))
+}
+
+/// The effect running in each slot.
+pub type Running = BTreeMap<Slot, Run>;
+/// Effects set by hand, by slot: one started, or (none) what playback runs
+/// there stopped.
+pub type Hand = BTreeMap<Slot, Option<Run>>;
+/// The effects on stage, by channel, each with how much of its size it has
+/// (0 to 1: a fade brings one in or takes it out).
+pub type Layers = BTreeMap<u32, Vec<(Run, f32)>>;
+
+/// The effects running with cues up to `active` played (none: nothing).
+pub fn tracked_effects(show: &Show, active: Option<CueNumber>) -> Running {
+    let mut running = Running::new();
+    let Some(active) = active else { return running };
+    for cue in show.cues.iter().take_while(|c| c.number <= active) {
+        apply_effects(&mut running, cue);
+    }
+    running
+}
+
+fn apply_effects(running: &mut Running, cue: &Cue) {
+    for (drives, channels) in &cue.release {
+        for channel in channels {
+            running.remove(&(*channel, *drives));
+        }
+    }
+    for started in &cue.effects {
+        let effect = Arc::new(started.effect.clone());
+        for (channel, run) in runs(&effect).filter(|(c, _)| started.only.is_empty() || started.only.contains(c)) {
+            running.insert((channel, effect.drives()), run);
+        }
+    }
+}
+
+/// Write what `changes` says of effects into the cue at `at`, cue only: the
+/// next cue is given whatever it relied on carrying through (an effect to
+/// start again, or one to stop), so later cues keep their looks.
+pub fn write_effects(show: &mut Show, at: usize, changes: &Hand) {
+    if changes.is_empty() {
+        return;
+    }
+    show.stamp();
+    let before = tracked_effects(show, Some(show.cues[at].number));
+    // What is there already is left as it is: nothing to carry on either.
+    let changes: Vec<(Slot, &Option<Run>)> = changes.iter().filter(|(slot, to)| before.get(*slot) != to.as_ref()).map(|(slot, to)| (*slot, to)).collect();
+    if let Some(next) = show.cues.get_mut(at + 1) {
+        for (slot, _) in &changes {
+            if !next.sets_effect(*slot) {
+                next.set_effect(*slot, before.get(slot).map(|run| &*run.effect));
+            }
+        }
+    }
+    // A stop where nothing ran before the cue (it stops what it started
+    // itself) leaves the cue saying nothing there.
+    let earlier = match at.checked_sub(1).filter(|_| changes.iter().any(|(_, to)| to.is_none())) {
+        Some(i) => tracked_effects(show, Some(show.cues[i].number)),
+        None => Running::new(),
+    };
+    let cue = &mut show.cues[at];
+    for (slot, to) in changes {
+        match to {
+            Some(run) => cue.set_effect(slot, Some(&run.effect)),
+            None if earlier.contains_key(&slot) => cue.set_effect(slot, None),
+            None => cue.clear_effect(slot),
+        }
+    }
+}
+
+/// The effects by hand as cues and the kept stage hold them: each effect
+/// with the fixtures it runs on, and the slots stopped.
+fn listed(hand: &Hand) -> (Vec<Started>, Vec<Slot>) {
+    let mut cue = Cue::default();
+    let mut stops = Vec::new();
+    for (slot, to) in hand {
+        match to {
+            Some(run) => cue.set_effect(*slot, Some(&run.effect)),
+            None => stops.push(*slot),
+        }
+    }
+    (cue.effects, stops)
+}
 
 /// The look with cues up to `active` played (none: nothing set).
 pub fn tracked(show: &Show, active: Option<CueNumber>) -> Look {
@@ -124,12 +249,16 @@ pub struct Stage {
     hold: Option<Vec<(u32, Param, f32)>>,
     grand_master: f32,
     blackout: bool,
+    /// The effects started by hand.
+    effects: Vec<Started>,
+    /// The slots where playback's effect was stopped by hand.
+    stops: Vec<Slot>,
 }
 
 impl Default for Stage {
     /// Nothing on stage.
     fn default() -> Self {
-        Stage { active: None, programmer: Vec::new(), hold: None, grand_master: 1.0, blackout: false }
+        Stage { active: None, programmer: Vec::new(), hold: None, grand_master: 1.0, blackout: false, effects: Vec::new(), stops: Vec::new() }
     }
 }
 
@@ -137,6 +266,10 @@ impl Default for Stage {
 struct Fade {
     /// Shared, not copied, when the engine is (see `Engine::replica`).
     from: Arc<Look>,
+    /// The effects that were on stage when it began, and how much of its
+    /// size each had: those the cue faded to does not run go out with the
+    /// fade.
+    effects: Arc<Layers>,
     start: f64,
     time: f64,
 }
@@ -153,13 +286,15 @@ struct Memo {
     look: Arc<Look>,
     /// Whether each value of `look`, in its order, jumps instead of fading.
     snaps: Arc<Vec<bool>>,
+    /// The effects running in the cue (`tracked_effects`).
+    effects: Arc<Running>,
 }
 
 impl Memo {
     fn new(show: &Show, active: Option<CueNumber>) -> Memo {
         let look = tracked(show, active);
         let snaps = snapping(show, &look);
-        Memo { active, revision: show.revision(), look: Arc::new(look), snaps: Arc::new(snaps) }
+        Memo { active, revision: show.revision(), look: Arc::new(look), snaps: Arc::new(snaps), effects: Arc::new(tracked_effects(show, active)) }
     }
 
     /// Play on to the later cue `to` from where the look is: `tracked` is
@@ -170,6 +305,13 @@ impl Memo {
         let look = Arc::make_mut(&mut self.look);
         for cue in cues_between(show, self.active, to) {
             apply(look, cue);
+        }
+        // Most cues touch no effect: the ones running are then shared on.
+        if cues_between(show, self.active, to).any(|cue| !cue.effects.is_empty() || !cue.release.is_empty()) {
+            let effects = Arc::make_mut(&mut self.effects);
+            for cue in cues_between(show, self.active, to) {
+                apply_effects(effects, cue);
+            }
         }
         self.active = Some(to);
     }
@@ -247,10 +389,26 @@ fn snapping(show: &Show, look: &Look) -> Vec<bool> {
     look.keys().map(|(channel, param)| fixtures.get(channel).and_then(|f| show.mode_of(f)).and_then(|m| m.control(param.name())).is_some_and(|c| crate::show::param::snaps(c.attribute))).collect()
 }
 
+/// A cue's look and the effects running in it, kept for the cue last shown
+/// blind.
+struct Blind {
+    number: CueNumber,
+    /// Of the show they were worked out from.
+    revision: u64,
+    look: Look,
+    effects: Arc<Running>,
+}
+
 #[derive(Default)]
 pub struct Engine {
     /// Values set by hand.
     pub programmer: Look,
+    /// Effects set by hand: started, or playback's stopped. On stage at
+    /// once, over playback's, until recorded or cleared.
+    pub effects: Hand,
+    /// When each effect on stage started, by its id. One not here started
+    /// with the clock (time 0): what a stage brought back at launch runs.
+    started: Vec<(u64, f64)>,
     /// The cue last gone to.
     active: Option<CueNumber>,
     fade: Option<Fade>,
@@ -259,6 +417,8 @@ pub struct Engine {
     /// A look held on stage in place of the active cue's (after the active
     /// cue is deleted), until the next GO, BACK or RELEASE.
     hold: Option<Look>,
+    /// The effects held with it.
+    hold_effects: Layers,
     /// 0 to 1: scales every intensity.
     pub grand_master: f32,
     pub blackout: bool,
@@ -268,7 +428,7 @@ pub struct Engine {
     /// Where the values of the cue last asked about come from.
     sources: RefCell<Option<Sources>>,
     /// The look of the cue last shown blind, when it is not the active one.
-    blind: RefCell<Option<(CueNumber, u64, Look)>>,
+    blind: RefCell<Option<Blind>>,
 }
 
 impl Engine {
@@ -278,7 +438,8 @@ impl Engine {
 
     pub fn stage(&self) -> Stage {
         let list = |look: &Look| look.iter().map(|((channel, param), v)| (*channel, *param, *v)).collect();
-        Stage { active: self.active, programmer: list(&self.programmer), hold: self.hold.as_ref().map(list), grand_master: self.grand_master, blackout: self.blackout }
+        let (effects, stops) = listed(&self.effects);
+        Stage { active: self.active, programmer: list(&self.programmer), hold: self.hold.as_ref().map(list), grand_master: self.grand_master, blackout: self.blackout, effects, stops }
     }
 
     /// `show` with `stage` on it again, at once: as much of it as the show
@@ -286,8 +447,18 @@ impl Engine {
     pub fn restore(show: &Show, stage: Stage) -> Self {
         let home = show.home();
         let look = |list: Vec<(u32, Param, f32)>| -> Look { list.into_iter().map(|(channel, param, v)| ((channel, param), v.clamp(0.0, 1.0))).filter(|(key, _)| home.contains_key(key)).collect() };
+        let mut effects = Hand::new();
+        for mut started in stage.effects {
+            started.effect.check();
+            let effect = Arc::new(started.effect);
+            for (channel, run) in runs(&effect).filter(|(c, _)| (started.only.is_empty() || started.only.contains(c)) && show.can_run(*c, effect.preset)) {
+                effects.insert((channel, effect.drives()), Some(run));
+            }
+        }
+        effects.extend(stage.stops.into_iter().filter(|(channel, _)| show.fixture(*channel).is_some()).map(|slot| (slot, None)));
         Engine {
             programmer: look(stage.programmer),
+            effects,
             active: stage.active.filter(|a| show.cues.iter().any(|c| c.number == *a)),
             hold: stage.hold.map(look),
             grand_master: stage.grand_master.clamp(0.0, 1.0),
@@ -301,10 +472,13 @@ impl Engine {
     pub fn replica(&self) -> Engine {
         Engine {
             programmer: self.programmer.clone(),
+            effects: self.effects.clone(),
+            started: self.started.clone(),
             active: self.active,
             fade: self.fade.clone(),
             follow_at: self.follow_at,
             hold: self.hold.clone(),
+            hold_effects: self.hold_effects.clone(),
             grand_master: self.grand_master,
             blackout: self.blackout,
             memo: RefCell::new(self.memo.borrow().clone()),
@@ -321,6 +495,15 @@ impl Engine {
         self.fade = other.fade.clone();
         self.follow_at = other.follow_at;
         self.hold = other.hold.clone();
+        self.hold_effects = other.hold_effects.clone();
+        // When playback's effects started is `other`'s to say; an effect
+        // started by hand here since it was last told keeps its own time.
+        let mine = std::mem::replace(&mut self.started, other.started.clone());
+        for (id, at) in mine {
+            if !self.started.iter().any(|(i, _)| *i == id) {
+                self.started.push((id, at));
+            }
+        }
         self.grand_master = other.grand_master;
         self.blackout = other.blackout;
         self.share_kept(other);
@@ -371,12 +554,32 @@ impl Engine {
         self.is_fading(now) || self.follow_at.is_some()
     }
 
+    /// Whether an effect is running, so the stage keeps changing with
+    /// nothing else moving.
+    pub fn is_animated(&self, show: &Show, now: f64) -> bool {
+        self.effects.values().any(Option::is_some) || !self.playback_effects(show, now).is_empty()
+    }
+
+    /// How many values and effects are set by hand.
+    pub fn set_by_hand(&self) -> usize {
+        self.programmer.len() + self.effects.len()
+    }
+
     /// Run `f` on the active cue's tracked look and which of its values
     /// snap, as `tracked` and `Show::snaps` give them: kept from the last
     /// time while the active cue and the show are the same. A kept look that
     /// is not what `tracked` gives now is a bug (a show changed without
     /// being stamped), which debug builds stop on.
     fn with_tracked<R>(&self, show: &Show, f: impl FnOnce(&Look, &[bool]) -> R) -> R {
+        self.with_memo(show, |m| f(&m.look, &m.snaps))
+    }
+
+    /// The effects running in the active cue, kept as its look is.
+    fn tracked_effects(&self, show: &Show) -> Arc<Running> {
+        self.with_memo(show, |m| m.effects.clone())
+    }
+
+    fn with_memo<R>(&self, show: &Show, f: impl FnOnce(&Memo) -> R) -> R {
         let mut memo = self.memo.borrow_mut();
         let current = memo.as_ref().is_some_and(|m| m.active == self.active && m.revision == show.revision());
         if !current {
@@ -390,9 +593,215 @@ impl Engine {
             let m = memo.as_ref().unwrap();
             assert!(*m.look == tracked(show, self.active), "the kept look of cue {:?} is stale: the show was changed without being stamped", self.active);
             assert!(m.look.keys().zip(m.snaps.iter()).all(|(k, s)| *s == show.snaps(k.0, k.1)), "the kept snaps are stale: the show was changed without being stamped");
+            assert!(*m.effects == tracked_effects(show, self.active), "the kept effects of cue {:?} are stale: the show was changed without being stamped", self.active);
         }
-        let m = memo.as_ref().unwrap();
-        f(&m.look, &m.snaps)
+        f(memo.as_ref().unwrap())
+    }
+
+    /// Playback's effects at `now`, without those set by hand, each with
+    /// how much of its size it has. While a cue fades in, the effects it
+    /// starts grow with the fade, the ones it stops or replaces shrink, and
+    /// one that runs on through it stays as it is.
+    pub fn playback_effects(&self, show: &Show, now: f64) -> Layers {
+        if self.hold.is_some() {
+            return self.hold_effects.clone();
+        }
+        let target = self.tracked_effects(show);
+        let p = self.progress(now);
+        let leaving = self.fade.as_ref().filter(|_| p.is_some()).map(|f| &f.effects);
+        let mut layers = Layers::new();
+        if target.is_empty() && leaving.is_none_or(|l| l.is_empty()) {
+            return layers;
+        }
+        let p = p.unwrap_or(1.0);
+        for (channel, were) in leaving.into_iter().flat_map(|l| l.iter()) {
+            for (run, scale) in were {
+                let stays = target.get(&(*channel, run.drives())) == Some(run);
+                let scale = if stays { scale + (1.0 - scale) * p } else { scale * (1.0 - p) };
+                layers.entry(*channel).or_default().push((run.clone(), scale));
+            }
+        }
+        for ((channel, _), run) in target.iter() {
+            let on = layers.entry(*channel).or_default();
+            if !on.iter().any(|(r, _)| r == run) {
+                on.push((run.clone(), p));
+            }
+        }
+        layers
+    }
+
+    /// The effects on stage at `now`: those set by hand over playback's.
+    pub fn layers(&self, show: &Show, now: f64) -> Layers {
+        let mut layers = self.playback_effects(show, now);
+        for ((channel, drives), hand) in &self.effects {
+            let on = layers.entry(*channel).or_default();
+            on.retain(|(run, _)| run.drives() != *drives);
+            on.extend(hand.iter().map(|run| (run.clone(), 1.0)));
+        }
+        layers.retain(|_, on| !on.is_empty());
+        layers
+    }
+
+    /// The effect in each slot once any fade is over: those set by hand
+    /// over the active cue's. Whether each is by hand.
+    pub fn running(&self, show: &Show) -> BTreeMap<Slot, (Run, bool)> {
+        let mut running: BTreeMap<Slot, (Run, bool)> = self.tracked_effects(show).iter().map(|(slot, run)| (*slot, (run.clone(), false))).collect();
+        for (slot, hand) in &self.effects {
+            match hand {
+                Some(run) => running.insert(*slot, (run.clone(), true)),
+                None => running.remove(slot),
+            };
+        }
+        running
+    }
+
+    /// The effects running in cue `number`, kept with its look.
+    pub fn effects_at(&self, show: &Show, number: CueNumber) -> Arc<Running> {
+        if self.active == Some(number) {
+            return self.tracked_effects(show);
+        }
+        self.tracked_at(show, number);
+        self.blind.borrow().as_ref().map(|kept| kept.effects.clone()).unwrap_or_default()
+    }
+
+    /// When the effect with `id` started.
+    fn started_at(&self, id: u64) -> f64 {
+        self.started.iter().find(|(i, _)| *i == id).map_or(0.0, |(_, at)| *at)
+    }
+
+    /// Put the effects at `now` on `look`: each moves its fixtures' values
+    /// from where they are, and the result is held to each value's range.
+    fn animate(&self, show: &Show, look: &mut Look, now: f64) {
+        let layers = self.layers(show, now);
+        if layers.is_empty() {
+            return;
+        }
+        for f in &show.patch {
+            let Some(on) = layers.get(&f.channel) else { continue };
+            let Some(mode) = show.mode_of(f) else { continue };
+            // The fixture's controls doing `attribute`, each moved by `to`.
+            let mut each = |attribute: Attribute, to: &dyn Fn(f32) -> f32| {
+                let mut found = false;
+                let own = (attribute == Attribute::Intensity && crate::show::virtual_intensity(mode)).then_some(Param::INTENSITY);
+                for param in own.into_iter().chain(mode.controls.iter().filter(|c| c.attribute == attribute).map(|c| Param::named(&c.name))) {
+                    if let Some(v) = look.get_mut(&(f.channel, param)) {
+                        *v = to(*v);
+                        found = true;
+                    }
+                }
+                found
+            };
+            for (run, scale) in on {
+                let scale = scale.clamp(0.0, 1.0);
+                if scale == 0.0 {
+                    continue;
+                }
+                match run.effect.at(run.place, now - self.started_at(run.id)) {
+                    Motion::Level(by) => {
+                        each(Attribute::Intensity, &|v| v + by * scale);
+                    }
+                    Motion::Position { pan, tilt } => {
+                        each(Attribute::Pan, &|v| v + pan * scale);
+                        each(Attribute::Tilt, &|v| v + tilt * scale);
+                    }
+                    Motion::Color { rgb, mix } => {
+                        let mix = mix * scale;
+                        let mut emitters = false;
+                        for (attribute, c) in [Attribute::Red, Attribute::Green, Attribute::Blue].into_iter().zip(rgb) {
+                            emitters |= each(attribute, &|v| v + (c - v) * mix);
+                        }
+                        if emitters {
+                            // The other emitters would wash the rainbow out.
+                            for attribute in [Attribute::White, Attribute::WarmWhite, Attribute::Amber, Attribute::Lime, Attribute::Uv] {
+                                each(attribute, &|v| v * (1.0 - mix));
+                            }
+                        } else {
+                            // Filters take out what emitters would add.
+                            for (attribute, c) in [Attribute::Cyan, Attribute::Magenta, Attribute::Yellow].into_iter().zip(rgb) {
+                                each(attribute, &|v| v + (1.0 - c - v) * mix);
+                            }
+                        }
+                    }
+                }
+            }
+            for (_, v) in look.range_mut((f.channel, Param::FIRST)..).take_while(|((c, _), _)| *c == f.channel) {
+                *v = v.clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    /// What is on stage at `now` with the effects running: what is shown
+    /// and sent. `look` is the same without them: what they swing around,
+    /// and what the programmer's values are read from.
+    pub fn animated(&self, show: &Show, now: f64) -> Look {
+        let mut look = self.look(show, now);
+        self.animate(show, &mut look, now);
+        look
+    }
+
+    /// Start `effect` by hand on its fixtures, from `now`.
+    pub fn start_effect(&mut self, effect: Effect, now: f64) {
+        let effect = Arc::new(effect);
+        let mut id = None;
+        for (channel, run) in runs(&effect) {
+            id = Some(run.id);
+            self.effects.insert((channel, effect.drives()), Some(run));
+        }
+        if let Some(id) = id {
+            self.started.retain(|(i, _)| *i != id);
+            self.started.push((id, now));
+        }
+    }
+
+    /// Put `to`, the effect `was` with its rate, size or spread changed,
+    /// by hand on the `slots` running `was`. It carries on from where in
+    /// its cycle `was` is at `now`, so turning a knob does not start the
+    /// effect over.
+    pub fn retune(&mut self, was: &Run, to: Effect, slots: &[Slot], now: f64) {
+        let to = Arc::new(to);
+        let cycles = was.effect.rate as f64 * (now - self.started_at(was.id));
+        let start = if to.rate > 0.0 { now - cycles / to.rate as f64 } else { now };
+        for (channel, run) in runs(&to) {
+            if slots.contains(&(channel, to.drives())) {
+                self.started.retain(|(i, _)| *i != run.id);
+                self.started.push((run.id, start));
+                self.effects.insert((channel, to.drives()), Some(run));
+            }
+        }
+    }
+
+    /// Stop the effects on `slots` by hand: one started by hand goes, and
+    /// one the active cue runs is stopped over it, which Record stores as
+    /// the cue stopping it.
+    pub fn stop_effects(&mut self, show: &Show, slots: &[Slot]) {
+        let tracked = self.tracked_effects(show);
+        for slot in slots {
+            if tracked.contains_key(slot) {
+                self.effects.insert(*slot, None);
+            } else {
+                self.effects.remove(slot);
+            }
+        }
+    }
+
+    /// Give each effect that starts with a move to another cue its start,
+    /// `now`, and forget the ones that are gone. One that is on stage
+    /// already (running, or still on its way out) carries on from where it
+    /// is, as does one set by hand.
+    fn restart(&mut self, show: &Show, now: f64) {
+        let mut started: Vec<(u64, f64)> = Vec::new();
+        let leaving = self.fade.iter().flat_map(|f| f.effects.values()).chain(self.hold_effects.values()).flatten().map(|(run, _)| run.id);
+        for id in leaving.chain(self.effects.values().flatten().map(|run| run.id)) {
+            if !started.iter().any(|(i, _)| *i == id) {
+                started.push((id, self.started_at(id)));
+            }
+        }
+        for run in self.tracked_effects(show).values() {
+            if !started.iter().any(|(i, _)| *i == run.id) {
+                started.push((run.id, now));
+            }
+        }
+        self.started = started;
     }
 
     /// Playback's look at `now`, without the programmer.
@@ -465,19 +874,22 @@ impl Engine {
             return self.with_tracked(show, |look, _| look.clone());
         }
         let mut memo = self.blind.borrow_mut();
-        if !memo.as_ref().is_some_and(|(n, revision, _)| *n == number && *revision == show.revision()) {
-            *memo = Some((number, show.revision(), tracked(show, Some(number))));
+        if !memo.as_ref().is_some_and(|kept| kept.number == number && kept.revision == show.revision()) {
+            *memo = Some(Blind { number, revision: show.revision(), look: tracked(show, Some(number)), effects: Arc::new(tracked_effects(show, Some(number))) });
         }
-        let look = &memo.as_ref().unwrap().2;
+        let look = &memo.as_ref().unwrap().look;
         debug_assert!(*look == tracked(show, Some(number)), "the kept look of cue {number} is stale: the show was changed without being stamped");
         look.clone()
     }
 
     fn fade_to(&mut self, show: &Show, active: Option<CueNumber>, time: f64, now: f64) {
         let from = self.playback(show, now);
+        let effects = self.playback_effects(show, now);
         self.active = active;
         self.hold = None;
-        self.fade = Some(Fade { from: Arc::new(from), start: now, time });
+        self.hold_effects.clear();
+        self.fade = Some(Fade { from: Arc::new(from), effects: Arc::new(effects), start: now, time });
+        self.restart(show, now);
     }
 
     fn start(&mut self, show: &Show, number: CueNumber, now: f64) -> Option<CueNumber> {
@@ -554,7 +966,7 @@ impl Engine {
     /// deleted), the held look is recorded into the new cue along with the
     /// programmer, so what is on stage is the cue and the hold ends.
     pub fn record(&mut self, show: &mut Show, after: Option<CueNumber>, now: f64) -> Result<CueNumber> {
-        let held = self.held_values(show);
+        let held = (self.held_values(show), self.held_effects(show));
         show.stamp();
         let anchor = after.or(self.active);
         let at = match anchor {
@@ -575,7 +987,7 @@ impl Engine {
         // Mid-fade, the fade is left running (see above).
         let live = live && !self.is_fading(now);
         show.cues.insert(at, Cue { number, ..Cue::default() });
-        self.store(show, at, live, if live { held } else { Look::new() });
+        self.store(show, at, live, if live { held } else { (Look::new(), Hand::new()) });
         Ok(number)
     }
 
@@ -588,14 +1000,14 @@ impl Engine {
             bail!("no cue to update: go to a cue or select one");
         };
         let Some(at) = show.cues.iter().position(|c| c.number == number) else { bail!("no cue {number}") };
-        if self.programmer.is_empty() {
+        if self.set_by_hand() == 0 {
             bail!("nothing to update: set some values first");
         }
         // Not while a fade runs or a look is held: those are not the cue's
         // own look, and ending them would change the stage. The cue gets
         // the programmer, which stays on stage until cleared.
         let activate = self.active == Some(number) && !self.is_fading(now) && self.hold.is_none();
-        self.store(show, at, activate, Look::new());
+        self.store(show, at, activate, (Look::new(), Hand::new()));
         Ok(number)
     }
 
@@ -625,16 +1037,42 @@ impl Engine {
         hold.iter().filter(|(key, v)| tracked.get(key).is_some_and(|t| t != *v)).map(|(key, v)| (*key, *v)).collect()
     }
 
-    /// Store `captured` and the programmer into the cue at `at`. Made
-    /// active, the cue is what is on stage, so the programmer clears;
-    /// otherwise it is kept.
-    fn store(&mut self, show: &mut Show, at: usize, activate: bool, captured: Look) {
-        let mut values = captured;
+    /// What a held look's effects have that the active cue's do not, as
+    /// `held_values` for values: the effect held in each slot (the one with
+    /// most of its size, where one was fading into another), and a stop
+    /// where the cue runs one and nothing is held.
+    fn held_effects(&self, show: &Show) -> Hand {
+        if self.hold.is_none() {
+            return Hand::new();
+        }
+        let tracked = tracked_effects(show, self.active);
+        let mut held: BTreeMap<Slot, (Run, f32)> = BTreeMap::new();
+        for (channel, on) in &self.hold_effects {
+            for (run, scale) in on {
+                let slot = (*channel, run.drives());
+                if held.get(&slot).is_none_or(|(_, s)| s < scale) {
+                    held.insert(slot, (run.clone(), *scale));
+                }
+            }
+        }
+        let stops = tracked.keys().filter(|slot| !held.contains_key(slot)).map(|slot| (*slot, None)).collect::<Vec<_>>();
+        held.into_iter().filter(|(slot, (run, _))| tracked.get(slot) != Some(run)).map(|(slot, (run, _))| (slot, Some(run))).chain(stops).collect()
+    }
+
+    /// Store `captured` and the programmer, values and effects, into the
+    /// cue at `at`. Made active, the cue is what is on stage, so the
+    /// programmer clears; otherwise it is kept. An effect that was running
+    /// by hand runs on in step as the cue's.
+    fn store(&mut self, show: &mut Show, at: usize, activate: bool, captured: (Look, Hand)) {
+        let (mut values, mut effects) = captured;
         values.extend(if activate { std::mem::take(&mut self.programmer) } else { self.programmer.clone() });
+        effects.extend(if activate { std::mem::take(&mut self.effects) } else { self.effects.clone() });
         write(show, at, &values);
+        write_effects(show, at, &effects);
         if !activate {
             return;
         }
+        self.hold_effects.clear();
         self.active = Some(show.cues[at].number);
         // What was on stage is the cue now: no fade.
         self.fade = None;
@@ -645,6 +1083,7 @@ impl Engine {
     pub fn delete(&mut self, show: &mut Show, number: CueNumber, now: f64) {
         let Some(at) = show.cues.iter().position(|c| c.number == number) else { return };
         let on_stage = self.playback(show, now);
+        let effects_on_stage = self.playback_effects(show, now);
         show.stamp();
         let cue = show.cues.remove(at);
         if let Some(next) = show.cues.get_mut(at) {
@@ -654,6 +1093,13 @@ impl Engine {
                     moves.entry(*param).or_insert(*v);
                 }
             }
+            // And what it did to effects, where the next cue says nothing.
+            let taken: Vec<Slot> = cue.effect_changes().iter().map(|(slot, _)| *slot).filter(|slot| !next.sets_effect(*slot)).collect();
+            for (slot, effect) in cue.effect_changes() {
+                if taken.contains(&slot) {
+                    next.set_effect(slot, effect);
+                }
+            }
         }
         if self.active == Some(number) {
             // The cue before is active, so GO plays the one after; the
@@ -661,6 +1107,7 @@ impl Engine {
             self.active = at.checked_sub(1).map(|i| show.cues[i].number);
             self.fade = None;
             self.hold = Some(on_stage);
+            self.hold_effects = effects_on_stage;
             self.follow_at = None;
         }
     }
@@ -672,7 +1119,7 @@ impl Engine {
     /// held (as when the active cue is deleted) until the next GO, BACK or
     /// RELEASE.
     pub fn renumber(&mut self, show: &mut Show, from: CueNumber, to: CueNumber, now: f64) -> Result<()> {
-        let before = self.active.map(|a| (tracked(show, Some(a)), self.playback(show, now)));
+        let before = self.active.map(|a| ((tracked(show, Some(a)), tracked_effects(show, Some(a))), self.playback(show, now), self.playback_effects(show, now)));
         show.stamp();
         if from == to {
             return Ok(());
@@ -686,12 +1133,13 @@ impl Engine {
         if self.active == Some(from) {
             self.active = Some(to);
         }
-        if let Some((was, on_stage)) = before
-            && tracked(show, self.active) != was
+        if let Some((was, on_stage, effects_on_stage)) = before
+            && (tracked(show, self.active), tracked_effects(show, self.active)) != was
         {
             self.fade = None;
             self.follow_at = None;
             self.hold = Some(on_stage);
+            self.hold_effects = effects_on_stage;
         }
         Ok(())
     }
@@ -706,7 +1154,7 @@ impl Engine {
     /// and MIDI fixture's messages, and each Hue light's state. The grand master and blackout scale
     /// intensity; a fixture dimmed by its colors has them scaled too.
     pub fn render(&self, show: &Show, now: f64) -> Rendered {
-        let look = self.look(show, now);
+        let look = self.animated(show, now);
         let master = if self.blackout { 0.0 } else { self.grand_master.clamp(0.0, 1.0) };
         let mut out = Rendered::default();
         let mut wire = airsplice_fixture::Rendered::default();
@@ -765,6 +1213,7 @@ pub struct Rendered {
 mod tests {
     use super::*;
     use crate::show::Moves;
+    use crate::show::Preset;
     use crate::show::tests::add;
 
     fn rig() -> Show {
@@ -1612,6 +2061,252 @@ mod tests {
         e.renumber(&mut show, CueNumber::whole(2), CueNumber::whole(6), 40.0).unwrap();
         assert_eq!(e.active(), Some(CueNumber::whole(6)));
         assert_eq!(at(&e, &show, 40.0, I1), 1.0, "its look at the moment, held");
+    }
+
+    /// A sine on intensity, a cycle a second, 20% either way.
+    fn pulse(channels: &[u32]) -> Effect {
+        Effect { rate: 1.0, size: 0.2, ..Effect::new(Preset::Pulse, channels.to_vec()) }
+    }
+
+    fn starts(effect: Effect) -> Vec<Started> {
+        vec![Started { effect, only: Vec::new() }]
+    }
+
+    /// A value as it is on stage with the effects running.
+    fn moving(e: &Engine, show: &Show, now: f64, key: Key) -> f32 {
+        (e.animated(show, now)[&key] * 1000.0).round() / 1000.0
+    }
+
+    /// Both dimmers at 50% with a pulse on them in cue 1, which fades in
+    /// over a second; cue 2 takes dimmer 2 to full and leaves the pulse
+    /// alone; cue 3 stops the pulse over two seconds.
+    fn pulsing() -> Show {
+        let mut show = rig();
+        show.cues = vec![
+            Cue { effects: starts(pulse(&[1, 2])), ..cue(1, 1.0, &[(1, Param::INTENSITY, 0.5), (2, Param::INTENSITY, 0.5)]) },
+            cue(2, 0.0, &[(2, Param::INTENSITY, 1.0)]),
+            Cue { release: [(Drives::Intensity, [1, 2].into())].into(), ..cue(3, 2.0, &[]) },
+        ];
+        show
+    }
+
+    #[test]
+    fn a_cues_effect_starts_on_go_and_comes_in_over_the_fade() {
+        let show = pulsing();
+        let mut e = Engine::new();
+        assert!(!e.is_animated(&show, 0.0));
+        e.go(&show, 10.0);
+        assert!(e.is_animated(&show, 10.0));
+        // A quarter of a cycle in the pulse is at its top, and a quarter of
+        // the fade has gone: 12.5% with a quarter of 20% on it.
+        assert_eq!(moving(&e, &show, 10.25, I1), 0.175);
+        // At its bottom, three quarters in.
+        assert_eq!(moving(&e, &show, 10.75, I1), 0.225);
+        // The fade over, it swings 20% either side of 50%, from when the cue went.
+        assert_eq!([11.0, 11.25, 11.5, 11.75].map(|t| moving(&e, &show, t, I1)), [0.5, 0.7, 0.5, 0.3]);
+        assert_eq!(at(&e, &show, 11.25, I1), 0.5, "the look is what it swings around");
+        // A function of the time alone: asked again, or out of order, the same.
+        assert_eq!(moving(&e, &show, 10.25, I1), 0.175);
+        e.tick(&show, 12.0);
+        assert!(!e.is_busy(12.0) && e.is_animated(&show, 12.0), "no fade or follow, and the stage still moves");
+    }
+
+    #[test]
+    fn an_effect_tracks_until_a_cue_stops_it_and_back_brings_it_back() {
+        let show = pulsing();
+        let mut e = Engine::new();
+        e.go(&show, 10.0);
+        // Cue 2 does not touch it: it runs on in step, around the new values.
+        e.go(&show, 20.0);
+        assert_eq!((moving(&e, &show, 20.25, I1), moving(&e, &show, 20.75, I1)), (0.7, 0.3));
+        assert_eq!((moving(&e, &show, 20.25, I2), moving(&e, &show, 20.75, I2)), (1.0, 0.8), "held to the range at the top");
+        // Cue 3 stops it: it goes out over the cue's two seconds.
+        e.go(&show, 30.0);
+        assert_eq!([30.25, 31.25, 32.25].map(|t| moving(&e, &show, t, I1)), [0.675, 0.575, 0.5]);
+        e.tick(&show, 32.5);
+        assert!(!e.is_animated(&show, 32.5));
+        // BACK: cue 2's look again, the pulse coming in over BACK's second.
+        e.back(&show, 40.0);
+        assert_eq!(e.active(), Some(CueNumber::whole(2)));
+        assert_eq!((moving(&e, &show, 40.25, I1), moving(&e, &show, 41.25, I1)), (0.55, 0.7));
+        // And back again to cue 1, which it runs on through.
+        e.back(&show, 50.0);
+        assert_eq!((moving(&e, &show, 50.25, I1), moving(&e, &show, 51.25, I1)), (0.7, 0.7));
+        // Release fades the list out, its effects with it.
+        e.release(&show, 60.0);
+        assert_eq!((moving(&e, &show, 60.25, I1), moving(&e, &show, 61.0, I1)), (0.525, 0.0));
+    }
+
+    #[test]
+    fn an_effect_moves_the_dmx_under_the_master_and_blackout() {
+        let show = pulsing();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        let level = |e: &Engine, t: f64| e.universes(&show, t)[&1][0];
+        assert_eq!(level(&e, 2.0), 128);
+        assert!(level(&e, 2.25) >= 178 && level(&e, 2.75) <= 77, "{} and {}", level(&e, 2.25), level(&e, 2.75));
+        // An interval off its top or bottom, where a sine barely moves.
+        let over: Vec<u8> = (0..8).map(|i| level(&e, 2.4 + i as f64 * 0.025)).collect();
+        assert!(over.windows(2).all(|w| w[0] > w[1]), "it moves at every interval: {over:?}");
+        e.grand_master = 0.5;
+        assert!((89..=90).contains(&level(&e, 2.25)), "{}", level(&e, 2.25));
+        e.blackout = true;
+        assert_eq!((level(&e, 2.25), level(&e, 2.75)), (0, 0));
+    }
+
+    #[test]
+    fn a_cue_that_starts_another_effect_fades_from_one_to_the_other() {
+        let mut show = pulsing();
+        // Cue 2 starts a chase where the pulse was, over two seconds.
+        show.cues[1] = Cue { effects: starts(Effect { rate: 0.0, size: 0.4, ..Effect::new(Preset::Chase, vec![1]) }), ..cue(2, 2.0, &[]) };
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.go(&show, 10.25);
+        // Half way: half the pulse (at its top, 20%) and half the chase
+        // (held up by its rate of nothing, 40%), around 50%.
+        assert_eq!(moving(&e, &show, 11.25, I1), 0.8);
+        assert_eq!(moving(&e, &show, 12.25, I1), 0.9, "the chase alone");
+        assert_eq!(moving(&e, &show, 12.25, I2), 0.7, "dimmer 2 still pulses");
+        let on: Vec<(Preset, f32)> = e.playback_effects(&show, 11.25)[&1].iter().map(|(run, scale)| (run.effect.preset, *scale)).collect();
+        assert_eq!(on, [(Preset::Pulse, 0.5), (Preset::Chase, 0.5)]);
+    }
+
+    #[test]
+    fn an_effect_by_hand_runs_at_once_and_records_as_the_cues() {
+        let mut show = rig();
+        show.cues = vec![cue(1, 0.0, &[(1, Param::INTENSITY, 0.5), (2, Param::INTENSITY, 0.5)])];
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        // One wave across the two: dimmer 2 half a cycle behind dimmer 1.
+        let wave = Effect { rate: 1.0, size: 0.2, ..Effect::new(Preset::Wave, vec![1, 2]) };
+        e.start_effect(wave.clone(), 5.0);
+        assert_eq!((moving(&e, &show, 5.25, I1), moving(&e, &show, 5.25, I2)), (0.7, 0.3), "from when it was started, with no fade");
+        assert_eq!((e.set_by_hand(), e.running(&show)[&(1, Drives::Intensity)].1), (2, true));
+        // Recorded after the active cue it is the new cue's, the programmer
+        // is clear, and it runs on in step.
+        let n = e.record(&mut show, None, 6.0).unwrap();
+        assert_eq!((n, e.active(), e.set_by_hand()), (CueNumber::whole(2), Some(CueNumber::whole(2)), 0));
+        assert_eq!(show.cues[1].effects, starts(wave.clone()));
+        assert_eq!((moving(&e, &show, 6.25, I1), moving(&e, &show, 6.25, I2)), (0.7, 0.3));
+        assert!(!e.running(&show)[&(1, Drives::Intensity)].1, "the cue's now");
+        // Stopped by hand on dimmer 1: at once, and dimmer 2 runs on.
+        e.stop_effects(&show, &[(1, Drives::Intensity)]);
+        assert_eq!((moving(&e, &show, 7.25, I1), moving(&e, &show, 7.25, I2)), (0.5, 0.3));
+        assert_eq!(e.set_by_hand(), 1, "a stop is set by hand, as a value is");
+        // Recorded, the stop is the cue releasing it.
+        e.record(&mut show, None, 8.0).unwrap();
+        assert_eq!(show.cues[2].release, [(Drives::Intensity, [1].into())].into());
+        assert!(show.cues[2].effects.is_empty() && e.effects.is_empty());
+        assert_eq!((moving(&e, &show, 8.25, I1), moving(&e, &show, 8.25, I2)), (0.5, 0.3));
+        // Stopping what was only ever by hand leaves nothing set.
+        e.start_effect(pulse(&[1]), 9.0);
+        e.stop_effects(&show, &[(1, Drives::Intensity)]);
+        assert!(e.effects.is_empty());
+        // Cleared, an effect by hand is gone at once.
+        e.start_effect(pulse(&[1]), 9.0);
+        assert_eq!(moving(&e, &show, 9.25, I1), 0.7);
+        e.effects.clear();
+        assert_eq!(moving(&e, &show, 9.25, I1), 0.5);
+    }
+
+    #[test]
+    fn turning_a_knob_does_not_start_the_effect_over() {
+        let mut show = rig();
+        show.cues = vec![Cue { effects: starts(pulse(&[1, 2])), ..cue(1, 0.0, &[(1, Param::INTENSITY, 0.5), (2, Param::INTENSITY, 0.5)]) }];
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        // At its top, the cue's pulse is made twice as fast by hand.
+        let was = e.running(&show)[&(1, Drives::Intensity)].0.clone();
+        let slots = [(1, Drives::Intensity), (2, Drives::Intensity)];
+        e.retune(&was, Effect { rate: 2.0, ..pulse(&[1, 2]) }, &slots, 10.25);
+        assert_eq!(moving(&e, &show, 10.25, I1), 0.7, "still at its top");
+        assert_eq!((moving(&e, &show, 10.375, I1), moving(&e, &show, 10.5, I1)), (0.5, 0.3), "and on from there at the new rate");
+        assert_eq!((e.set_by_hand(), e.running(&show)[&(2, Drives::Intensity)].1), (2, true), "by hand, over the cue's");
+        // Updated into the active cue, it is the cue's own, still in step.
+        e.update(&mut show, None, 11.0).unwrap();
+        assert_eq!((show.cues[0].effects.len(), show.cues[0].effects[0].effect.rate, e.set_by_hand()), (1, 2.0, 0));
+        assert_eq!(moving(&e, &show, 11.0, I1), 0.3);
+    }
+
+    #[test]
+    fn storing_and_deleting_effects_leaves_later_cues_as_they_were() {
+        let mut show = rig();
+        let wave = Effect::new(Preset::Wave, vec![1, 2]);
+        show.cues = vec![Cue { effects: starts(wave.clone()), ..cue(1, 0.0, &[]) }, cue(2, 0.0, &[]), cue(3, 0.0, &[])];
+        let running = |show: &Show, n: u32| tracked_effects(show, Some(CueNumber::whole(n))).into_iter().map(|((channel, _), run)| (channel, run.effect.preset, run.place)).collect::<Vec<_>>();
+        let both = vec![(1, Preset::Wave, 0), (2, Preset::Wave, 1)];
+        assert_eq!(running(&show, 3), both);
+        // Cue 2 stops it on dimmer 1 and starts a pulse on dimmer 2: cue 3,
+        // which relied on the wave carrying through, is given it.
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.stop_effects(&show, &[(1, Drives::Intensity)]);
+        e.start_effect(pulse(&[2]), 0.0);
+        e.update(&mut show, Some(CueNumber::whole(2)), 0.0).unwrap();
+        assert_eq!(running(&show, 2), [(2, Preset::Pulse, 0)]);
+        assert_eq!(running(&show, 3), both, "each in its place in the wave");
+        assert_eq!(show.cues[2].effects, starts(wave.clone()), "both of its fixtures, so the whole effect");
+        assert_eq!((e.set_by_hand(), running(&show, 1)), (2, both.clone()), "not the active cue: what was set stays, and cue 1 is as it was");
+        e.animated(&show, 1.0);
+        // Cue 2 deleted: cue 3 keeps its own.
+        e.delete(&mut show, CueNumber::whole(2), 1.0);
+        assert_eq!(running(&show, 3), both);
+        // The active cue deleted: the next is given the wave it relied on,
+        // and the stage holds what it had until the next GO.
+        let mut show = rig();
+        show.cues = vec![cue(1, 0.0, &[]), Cue { effects: starts(wave.clone()), ..cue(2, 0.0, &[]) }, cue(3, 0.0, &[])];
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.go(&show, 0.0);
+        e.delete(&mut show, CueNumber::whole(2), 1.0);
+        assert_eq!(show.cues[1].effects, starts(wave.clone()));
+        assert_eq!((e.active(), e.playback_effects(&show, 2.0).len()), (Some(CueNumber::whole(1)), 2), "held on stage");
+        // Recorded from the held stage, the wave goes into the new cue and
+        // runs on as its own.
+        let n = e.record(&mut show, None, 3.0).unwrap();
+        assert_eq!((n, show.cues[1].effects.clone()), (CueNumber::whole(2), starts(wave.clone())));
+        assert_eq!((e.active(), e.playback_effects(&show, 3.0).len()), (Some(n), 2));
+        // A cue that starts part of an effect, with the next relying on the
+        // rest: deleting the first hands on only what it did.
+        let mut show = rig();
+        show.cues = vec![Cue { effects: starts(wave.clone()), ..cue(1, 0.0, &[]) }, Cue { effects: starts(pulse(&[1])), ..cue(2, 0.0, &[]) }];
+        Engine::new().delete(&mut show, CueNumber::whole(1), 0.0);
+        assert_eq!(running(&show, 2), [(1, Preset::Pulse, 0), (2, Preset::Wave, 1)]);
+        assert_eq!(show.cues[0].effects[1], Started { effect: wave, only: vec![2] });
+    }
+
+    #[test]
+    fn effects_by_hand_are_kept_with_the_stage() {
+        let show = pulsing();
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        e.start_effect(Effect::new(Preset::Rainbow, vec![11]), 1.0);
+        e.stop_effects(&show, &[(2, Drives::Intensity)]);
+        let stage: Stage = serde_json::from_str(&serde_json::to_string(&e.stage()).unwrap()).unwrap();
+        let back = Engine::restore(&show, stage);
+        assert_eq!(back.effects, e.effects);
+        assert_eq!(back.running(&show).into_iter().map(|((channel, _), (run, by_hand))| (channel, run.effect.preset, by_hand)).collect::<Vec<_>>(), [(1, Preset::Pulse, false), (11, Preset::Rainbow, true)]);
+        // A stage from before there were effects has none.
+        let old: Stage = serde_json::from_str(r#"{"active":1,"programmer":[],"hold":null,"grand_master":1.0,"blackout":false}"#).unwrap();
+        assert!(Engine::restore(&show, old).effects.is_empty());
+    }
+
+    #[test]
+    fn a_rainbow_mixes_color_as_the_fixture_makes_it() {
+        let mut show = rig();
+        add(&mut show, "airsplice/rgbw", 1, 12, 1, 20);
+        let mut e = Engine::new();
+        e.programmer.insert((11, Param::INTENSITY), 1.0);
+        e.programmer.insert((12, Param::INTENSITY), 1.0);
+        // Three seconds a cycle, both together.
+        e.start_effect(Effect { rate: 1.0 / 3.0, spread: 0.0, ..Effect::new(Preset::Rainbow, vec![11, 12]) }, 0.0);
+        let rgb = |e: &Engine, t: f64| e.universes(&show, t)[&1][9..12].to_vec();
+        assert_eq!((rgb(&e, 0.0), rgb(&e, 1.0), rgb(&e, 2.0)), (vec![255, 0, 0], vec![0, 255, 0], vec![0, 0, 255]));
+        assert_eq!(e.universes(&show, 1.0)[&1][19..23], [0, 255, 0, 0], "white would wash it out, so it is taken down");
+        // At half its size it is half way from the fixture's own color (white).
+        e.effects.clear();
+        e.start_effect(Effect { rate: 0.0, size: 0.5, ..Effect::new(Preset::Rainbow, vec![11]) }, 0.0);
+        assert_eq!(rgb(&e, 5.0), [255, 128, 128]);
     }
 }
 

@@ -52,6 +52,19 @@ impl Console {
             Field::HueHost => self.bridges.host.clone(),
             Field::RemotePort => self.remote.settings.osc_port.to_string(),
             Field::Param(p) => desk.shown_value(p).map(|v| desk.info(p).typed(v)).unwrap_or_default(),
+            Field::EffectRate(d) | Field::EffectSize(d) | Field::EffectSpread(d) => {
+                // To two decimals, without the zeros at the end.
+                let number = |v: f32| {
+                    let t = format!("{v:.2}");
+                    t.trim_end_matches('0').trim_end_matches('.').to_string()
+                };
+                let effect = desk.selected_effects().into_iter().find(|(run, _)| run.drives() == d).map(|(run, _)| run.effect);
+                effect.map(|e| match field {
+                    Field::EffectRate(_) => number(e.rate),
+                    Field::EffectSize(_) => number(e.size * 100.0),
+                    _ => number(e.spread),
+                }).unwrap_or_default()
+            }
             Field::Hex => desk.shown_rgb().map(color::to_hex).unwrap_or_default(),
             Field::Hue => format!("{}", self.shown_hsv(cx)[0].round() as u32 % 360),
             Field::Saturation => format!("{}", (self.shown_hsv(cx)[1] * 100.0).round() as u32),
@@ -271,6 +284,29 @@ impl Console {
                 let info = self.desk.read(cx).info(p);
                 let v = info.parse_typed(text).ok_or_else(|| info.typed_range())?;
                 self.program(p, v, cx);
+            }
+            Field::EffectRate(d) => {
+                // Cycles a second, or with an `s` the seconds one cycle takes.
+                let t = text.to_ascii_lowercase();
+                let cycles = t.strip_suffix("/s").or_else(|| t.strip_suffix("hz"));
+                let seconds = if cycles.is_none() { t.strip_suffix('s') } else { None };
+                let typed = cycles.or(seconds).unwrap_or(&t).trim().parse::<f32>().ok().filter(|v| v.is_finite());
+                let rate = match seconds {
+                    Some(_) => typed.filter(|s| *s > 0.0).map(|s| 1.0 / s),
+                    None => typed,
+                };
+                let max = crate::show::effect::MAX_RATE;
+                let rate = rate.filter(|r| (0.0..=max).contains(r)).ok_or_else(|| format!("Rate: cycles a second, 0 to {max}, or the seconds a cycle takes, as 4s"))?;
+                self.tune_effect(d, |e| e.rate = rate, cx);
+            }
+            Field::EffectSize(d) => {
+                let size = if text.eq_ignore_ascii_case("full") { 1.0 } else { number(text.trim_end_matches('%').trim(), "Size: a percentage", 0.0, 100.0)? / 100.0 };
+                self.tune_effect(d, |e| e.size = size, cx);
+            }
+            Field::EffectSpread(d) => {
+                let max = crate::show::effect::MAX_SPREAD;
+                let spread = number(text, "Spread: waves across the fixtures", -max, max)?;
+                self.tune_effect(d, |e| e.spread = spread, cx);
             }
             Field::Hex => {
                 let rgb = color::parse_hex(text).ok_or("a hex color, such as #FF8000")?;

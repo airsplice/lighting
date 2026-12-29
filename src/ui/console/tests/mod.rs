@@ -3,6 +3,7 @@
 //! tests by area in the modules.
 
 mod cues;
+mod effects;
 mod files;
 mod frame_timing;
 mod hue;

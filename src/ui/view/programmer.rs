@@ -113,10 +113,52 @@ impl Console {
             .child(div().flex().flex_wrap().gap(px(4.)).children(buttons))
     }
 
+    /// Effects: the presets the selected channels can run, and the rate,
+    /// size and spread of each one running on them. None when the
+    /// selection can run none.
+    pub(super) fn render_effects(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        let desk = self.desk.read(cx);
+        let presets = desk.presets();
+        if presets.is_empty() {
+            return None;
+        }
+        let running = desk.selected_effects();
+        let pills = presets.into_iter().map(|preset| {
+            // A preset that is running is clicked again to stop it.
+            let on = running.iter().any(|(run, _)| run.effect.preset == preset);
+            pill(gpui::SharedString::from(format!("effect-{preset:?}")), preset.label(), on)
+                .debug_selector(move || format!("effect {}", preset.label()))
+                .on_click(cx.listener(move |this, _, _, cx| if on { this.stop_effects(Some(preset.drives()), cx) } else { this.start_effect(preset, cx) }))
+        }).collect::<Vec<_>>();
+        let knob = |label: &'static str, field: Field, shown: String, color: Hsla| {
+            div().flex().items_center().justify_between().text_xs().child(div().text_color(Theme::text_muted()).child(label)).child(self.value_el(field, shown, color, 64., cx))
+        };
+        let rows = running.iter().map(|(run, by_hand)| {
+            let (drives, effect) = (run.drives(), &run.effect);
+            let color = if *by_hand { Theme::error() } else { Theme::text() };
+            let text = |field: Field| self.field_text(field, cx);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(one_line(div().text_xs().text_color(color)).child(format!("{} on {}", effect.preset.label(), channel_list(effect.channels.iter().copied()))))
+                .child(knob("Rate", Field::EffectRate(drives), format!("{}/s", text(Field::EffectRate(drives))), color))
+                .child(knob("Size", Field::EffectSize(drives), format!("{}%", text(Field::EffectSize(drives))), color))
+                .child(knob("Spread", Field::EffectSpread(drives), text(Field::EffectSpread(drives)), color))
+        }).collect::<Vec<_>>();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().text_xs().text_color(Theme::text_muted()).child("Effects"))
+            .child(button("effects-stop", "Stop", None, Tone::Plain, !running.is_empty()).debug_selector(|| "effects stop".into()).on_click(cx.listener(|this, _, _, cx| this.stop_effects(None, cx))));
+        Some(div().flex().flex_col().gap(px(8.)).child(header).child(div().flex().flex_wrap().gap(px(4.)).children(pills)).children(rows))
+    }
+
     pub(super) fn render_programmer(&self, cx: &Context<Self>) -> AnyElement {
         let desk = self.desk.read(cx);
         let params = desk.selected_params();
-        let manual = desk.engine.programmer.len();
+        let manual = desk.engine.set_by_hand();
         let has_color = desk.selected.iter().any(|c| desk.has_color(*c));
         let has_position = params.contains(&Param::PAN) || params.contains(&Param::TILT);
         let target = desk.update_target();
@@ -159,6 +201,7 @@ impl Console {
                 }
             }
         }
+        sections.extend(self.render_effects(cx).map(IntoElement::into_any_element));
         div()
             .w(px(PROGRAMMER_WIDTH))
             .flex_none()

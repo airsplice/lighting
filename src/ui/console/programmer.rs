@@ -86,6 +86,36 @@ impl Console {
         }
     }
 
+    /// Start `preset` on the selected channels, at once.
+    pub(in crate::ui) fn start_effect(&mut self, preset: Preset, cx: &mut Context<Self>) {
+        self.commit_editing(cx);
+        let stored = self.desk.as_mut(cx).start_effect(preset);
+        self.effects_set(stored, cx);
+    }
+
+    /// Stop the selected channels' effects: those on `drives`, or all.
+    pub(in crate::ui) fn stop_effects(&mut self, drives: Option<Drives>, cx: &mut Context<Self>) {
+        self.commit_editing(cx);
+        let stored = self.desk.as_mut(cx).stop_effects(drives);
+        self.effects_set(stored, cx);
+    }
+
+    /// Change the selected channels' effect on `drives` (`Desk::tune_effect`).
+    pub(super) fn tune_effect(&mut self, drives: Drives, change: impl FnOnce(&mut Effect), cx: &mut App) {
+        let stored = self.desk.as_mut(cx).tune_effect(drives, change);
+        self.effects_set(stored, cx);
+    }
+
+    /// After effects were set: the show is kept if that went into the cue
+    /// edited blind (`stored`), and the output has them.
+    fn effects_set(&mut self, stored: bool, cx: &mut App) {
+        if stored {
+            self.doc.edited();
+            self.doc.keep(&self.desk.read(cx).show);
+        }
+        self.desk.as_mut(cx).push_frame();
+    }
+
     /// Set the selected channels' color (`Desk::program_rgb`), keeping the
     /// show if that went into the cue edited blind.
     pub(super) fn program_rgb(&mut self, rgb: [f32; 3], cx: &mut App) {

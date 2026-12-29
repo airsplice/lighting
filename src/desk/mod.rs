@@ -11,6 +11,7 @@
 //! `tick` does that thread's step, and the packets it would send can be
 //! read back from the output.
 
+mod effects;
 mod patch;
 mod programmer;
 
@@ -202,6 +203,22 @@ impl Desk {
         }
     }
 
+    /// The look the channels show with the effects on stage running: what
+    /// goes out. `look` is what they swing around, which is what the
+    /// programmer's values show and are typed over.
+    pub fn moving_look(&self) -> Look {
+        match self.blind_cue() {
+            Some(n) => self.engine.tracked_at(&self.show, n),
+            None => self.engine.animated(&self.show, self.now()),
+        }
+    }
+
+    /// Whether an effect is moving what the channels show, with no fade
+    /// or follow under way.
+    pub fn animating(&self) -> bool {
+        self.blind_cue().is_none() && self.engine.is_animated(&self.show, self.now())
+    }
+
     /// Where a parameter's value comes from, for coloring: in the cue being
     /// edited blind, or on stage.
     pub fn source(&self, key: Key) -> Source {
@@ -276,7 +293,7 @@ impl Desk {
 
     /// What Record or Update says: whether what was set is still on stage.
     fn stored_notice(&self, what: &str, n: CueNumber) -> String {
-        if self.engine.programmer.is_empty() {
+        if self.engine.set_by_hand() == 0 {
             format!("{what} cue {n}")
         } else {
             format!("{what} cue {n}. What you set stays on stage until you Clear.")
@@ -285,6 +302,7 @@ impl Desk {
 
     pub fn clear_programmer(&mut self) {
         self.engine.programmer.clear();
+        self.engine.effects.clear();
         self.push_frame();
     }
 
@@ -499,6 +517,65 @@ pub(crate) mod tests {
         desk.push_frame();
         desk.output.send_now();
         assert_eq!(artnet(&desk.output.take_sent(), 1).unwrap()[19..28], [255, 0, 128, 255, 0, 128, 255, 0, 128]);
+    }
+
+    #[test]
+    fn a_chase_by_hand_steps_along_the_selection_on_the_wire() {
+        use crate::show::{Param, Preset};
+        let mut desk = desk(Show::demo());
+        desk.selected = [1, 2, 3, 11].into();
+        assert_eq!(desk.presets(), [Preset::Pulse, Preset::Wave, Preset::Chase, Preset::Flicker, Preset::Rainbow], "what any of them can run");
+        desk.selected = [1, 2, 3].into();
+        desk.program(Param::INTENSITY, 0.5);
+        assert!(!desk.start_effect(Preset::Chase), "by hand, not into a cue");
+        // The three front dimmers are at 101 to 103: one up at a time, a
+        // third of a second each.
+        let levels = |desk: &mut Desk, t: f64| {
+            desk.fake_now = Some(t);
+            desk.push_frame();
+            artnet(&at(desk, t), 1).unwrap()[100..103].to_vec()
+        };
+        assert_eq!((levels(&mut desk, 0.1), levels(&mut desk, 0.4), levels(&mut desk, 0.7), levels(&mut desk, 1.1)), (vec![255, 0, 0], vec![0, 255, 0], vec![0, 0, 255], vec![255, 0, 0]));
+        assert!(desk.animating() && !desk.tick(), "moving with no fade or follow");
+        // Under the master and blackout, as intensity is.
+        desk.set_master(0.5);
+        assert_eq!(levels(&mut desk, 1.1), [128, 0, 0]);
+        desk.set_blackout(true);
+        assert_eq!(levels(&mut desk, 1.1), [0, 0, 0]);
+        desk.set_blackout(false);
+        desk.set_master(1.0);
+        // Its size changed: the same effect on all three, still in step.
+        desk.selected = [2].into();
+        assert!(!desk.tune_effect(crate::show::Drives::Intensity, |e| e.size = 0.25));
+        assert_eq!(levels(&mut desk, 1.1), [191, 64, 64]);
+        assert_eq!(desk.selected_effects().iter().map(|(run, by_hand)| (run.effect.preset, run.effect.channels.clone(), *by_hand)).collect::<Vec<_>>(), [(Preset::Chase, vec![1, 2, 3], true)]);
+        // Stopped on the one selected; Clear takes the rest, with the levels.
+        desk.stop_effects(None);
+        assert_eq!(levels(&mut desk, 1.1), [191, 128, 64]);
+        desk.clear_programmer();
+        assert_eq!(levels(&mut desk, 1.1), [0, 0, 0]);
+        assert!(!desk.animating());
+    }
+
+    #[test]
+    fn effects_set_blind_go_into_the_cue_and_not_on_stage() {
+        use crate::show::{Drives, Preset};
+        let mut desk = desk(Show::demo());
+        desk.cue_selected = Some(CueNumber::whole(2));
+        assert_eq!(desk.toggle_blind(), Ok(true));
+        desk.selected = [11, 12, 21].into();
+        assert!(desk.start_effect(Preset::Rainbow), "the show changed");
+        assert!(desk.engine.effects.is_empty() && !desk.animating());
+        let cue = |desk: &Desk, n: u32| desk.show.cues.iter().find(|c| c.number == CueNumber::whole(n)).unwrap().clone();
+        assert_eq!(cue(&desk, 2).effects.iter().map(|s| (s.effect.preset, s.effect.channels.clone())).collect::<Vec<_>>(), [(Preset::Rainbow, vec![11, 12, 21])]);
+        assert_eq!(cue(&desk, 3).release[&Drives::Color].iter().copied().collect::<Vec<_>>(), [11, 12, 21], "cue only: the next cue stops it");
+        assert_eq!(desk.effects_shown().len(), 3, "the tiles show the cue's");
+        // A knob changes the cue's effect, which stays one effect.
+        assert!(desk.tune_effect(Drives::Color, |e| e.rate = 0.5));
+        assert_eq!(cue(&desk, 2).effects.iter().map(|s| (s.effect.rate, s.only.clone())).collect::<Vec<_>>(), [(0.5, vec![])]);
+        // Stopped, the cue no longer starts it.
+        assert!(desk.stop_effects(Some(Drives::Color)));
+        assert!(cue(&desk, 2).effects.is_empty() && cue(&desk, 2).release.is_empty());
     }
 
     #[test]

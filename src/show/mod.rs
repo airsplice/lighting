@@ -9,6 +9,7 @@
 //! |---|---|
 //! | `param` | a fixture's parameters (its type's controls), and how values are typed and shown |
 //! | `library` | the fixture library: the console's own types, the Open Fixture Library, and types made or imported here |
+//! | `effect` | effects: a waveform run on some fixtures' intensity, color or position, and how cues start and stop them |
 //! | `cue_number` | cue numbers (1, 2.5) and how they sort and print |
 //! | `file` | reading and writing shows in `.airsplice` files |
 //! | `demo` | the demo show |
@@ -16,13 +17,14 @@
 mod check;
 mod cue_number;
 mod demo;
+pub mod effect;
 mod file;
 pub mod library;
 pub mod param;
 #[cfg(test)]
 pub(crate) use tests::add;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use airsplice_fixture::{Attribute, Destination, FixtureType, Mode, Protocol as Speaks};
 use anyhow::{Result, bail};
@@ -30,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_norway::Mapping;
 
 pub use cue_number::CueNumber;
+pub use effect::{Drives, Effect, Preset, Slot, Started};
 pub use file::{EXTENSION, LOCK_TIMEOUT, SECTION, SECTION_VERSION};
 pub use param::{Info, Param, Range, is_emitter};
 
@@ -83,6 +86,14 @@ pub struct Cue {
     pub follow: Option<f64>,
     #[serde(skip_serializing_if = "Moves::is_empty", serialize_with = "file::numbers::moves")]
     pub moves: Moves,
+    /// The effects it starts. Like values, they run on through later cues
+    /// until one starts another on the same fixtures or stops them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Started>,
+    /// The effects from earlier cues it stops: the channels, by what the
+    /// effect drives.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub release: BTreeMap<Drives, BTreeSet<u32>>,
     /// OSC messages sent when it goes, such as `/airsplice/clip/2`;
     /// several are separated by `;`.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -103,6 +114,8 @@ impl Default for Cue {
             fade: DEFAULT_FADE,
             follow: None,
             moves: Moves::new(),
+            effects: Vec::new(),
+            release: BTreeMap::new(),
             osc: String::new(),
             msc: String::new(),
             other: Mapping::new(),
@@ -501,6 +514,7 @@ impl Show {
         self.patch.retain(|f| f.channel != channel);
         for cue in &mut self.cues {
             cue.moves.remove(&channel);
+            cue.forget_effects(channel);
         }
         self.drop_unused_types();
     }

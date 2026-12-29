@@ -419,6 +419,38 @@ mod tests {
     }
 
     #[test]
+    fn an_effect_in_a_cue_gone_to_without_the_console_runs_and_the_console_follows_it() {
+        use crate::show::{Effect, Preset, Started};
+        let (dmx, osc) = (socket(Duration::from_millis(20)), socket(Duration::from_millis(20)));
+        // Cue 2, which cue 1 goes on to by itself, pulses dimmer 2 (at 50%).
+        let mut show = show(&dmx, &osc, 0.0, [1.0, 60.0, 60.0]);
+        show.cues[1].effects = vec![Started { effect: Effect { rate: 1.0, size: 0.5, ..Effect::new(Preset::Pulse, vec![2]) }, only: Vec::new() }];
+        let output = Output::manual();
+        let playback = Playback::new();
+        let mut console = Engine::new();
+        console.go(&show, 0.0);
+        playback.publish(&mut console, &show, false);
+        // The follow goes at the step, and the pulse runs from when it did:
+        // at its top a quarter of a second on, at its bottom half a second
+        // after that, with nothing from the console.
+        let level = |t: f64| {
+            playback.step(|| t, &output);
+            output.frame().universes[&1][1]
+        };
+        assert_eq!((level(0.5), level(1.0), level(1.25), level(1.75)), (0, 128, 255, 0));
+        // The console takes where playback has got to, the effect's start
+        // with it: its own engine shows what is going out.
+        assert!(playback.publish(&mut console, &show, false).moved);
+        assert_eq!(console.universes(&show, 2.25)[&1][1], 255);
+        assert_eq!(level(2.25), 255);
+        // BACK from the console, as the remote's goes: the pulse goes out
+        // with it.
+        console.back(&show, 3.0);
+        playback.publish(&mut console, &show, false);
+        assert_eq!(level(5.25), 0);
+    }
+
+    #[test]
     fn a_cue_the_console_goes_to_sends_its_osc_without_the_console_waiting_for_a_name() {
         let (dmx, osc) = (socket(Duration::from_millis(20)), socket(Duration::from_millis(20)));
         let mut show = show(&dmx, &osc, 0.0, [60.0, 60.0, 60.0]);

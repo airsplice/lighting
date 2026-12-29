@@ -44,6 +44,13 @@ pub(super) mod numbers {
         format!("{v}").parse().unwrap_or(v as f64)
     }
 
+    /// A rate, size or spread: as typed, and whole numbers without a
+    /// decimal point.
+    pub fn number<S: Serializer>(v: &f32, ser: S) -> Result<S::Ok, S::Error> {
+        let v = level(*v);
+        if v.fract() == 0.0 && v.abs() < 1e15 { ser.serialize_i64(v as i64) } else { ser.serialize_f64(v) }
+    }
+
     struct Levels<'a>(&'a std::collections::BTreeMap<Param, f32>);
 
     impl serde::Serialize for Levels<'_> {
@@ -302,6 +309,41 @@ mod tests {
     }
 
     #[test]
+    fn effects_are_kept_in_the_cue_that_starts_them() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-effects-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("show.airsplice");
+        // As a person would write them, with a key from a later version.
+        std::fs::write(
+            &path,
+            "version: 1\nlighting:\n  cues:\n  - number: 1\n    effects:\n    - preset: wave\n      rate: 0.5\n      size: 0.3\n      spread: 1\n      channels: [1, 2, 3]\n      curve: soft\n    - preset: pan_sweep\n      channels: [4]\n      only: [4]\n  - number: 2\n    release:\n      intensity: [2, 3]\n",
+        )
+        .unwrap();
+        let show = Show::load(&path).unwrap();
+        let wave = &show.cues[0].effects[0];
+        assert_eq!((wave.effect.preset, wave.effect.rate, wave.effect.size, wave.effect.spread, wave.effect.phase), (Preset::Wave, 0.5, 0.3, 1.0, 0.0));
+        assert_eq!((wave.effect.channels.clone(), wave.only.clone()), (vec![1, 2, 3], vec![]));
+        let sweep = &show.cues[0].effects[1];
+        assert_eq!((sweep.effect.preset, sweep.effect.rate, sweep.effect.size, sweep.effect.spread, sweep.only.clone()), (Preset::PanSweep, 1.0, 1.0, 0.0, vec![4]), "what is left out is the default");
+        assert_eq!(show.cues[1].release[&Drives::Intensity].iter().copied().collect::<Vec<_>>(), [2, 3]);
+        show.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("    effects:\n    - preset: wave\n      rate: 0.5\n      size: 0.3\n      spread: 1\n      channels:\n      - 1\n      - 2\n      - 3\n      curve: soft\n"), "numbers as typed, and the key it does not know kept:\n{text}");
+        assert!(text.contains("    - preset: pan_sweep\n      channels:\n      - 4\n      only:\n      - 4\n"), "defaults are left out:\n{text}");
+        assert!(text.contains("    release:\n      intensity:\n      - 2\n      - 3\n"), "{text}");
+        assert_eq!(Show::load(&path).unwrap(), show);
+        // A show with no effects is written as it was before there were any.
+        Show::demo().save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("effects") && !text.contains("release"), "{text}");
+        // And numbers no effect can have are put in range when read.
+        std::fs::write(&path, "version: 1\nlighting:\n  cues:\n  - number: 1\n    effects:\n    - preset: chase\n      rate: 500\n      size: -2\n      channels: [1, 1]\n").unwrap();
+        let chase = Show::load(&path).unwrap().cues[0].effects[0].effect.clone();
+        assert_eq!((chase.rate, chase.size, chase.channels), (effect::MAX_RATE, 0.0, vec![1]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_documented_example_is_a_show() {
         let readme = include_str!("../../docs/file-format.md");
         let start = readme.find("```yaml\n").unwrap() + 8;
@@ -314,6 +356,9 @@ mod tests {
         assert_eq!(show.mode_of(&show.patch[0]).map(|m| m.footprint()), Some(8), "its type is in the show");
         assert_eq!((show.cues[0].number.to_string(), show.cues[0].follow), ("2.5".into(), Some(2.0)));
         assert_eq!(show.cues[0].moves[&21][&Param::PAN], 0.35);
+        let circle = &show.cues[0].effects[0].effect;
+        assert_eq!((circle.preset, circle.rate, circle.size, circle.spread, circle.channels.clone()), (Preset::Circle, 0.25, 0.1, 0.0, vec![21]));
+        assert_eq!(show.cues[0].release[&Drives::Intensity].iter().copied().collect::<Vec<_>>(), [21]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Typed fields: which ones there are, and the text of the one being typed
 //! in.
 
-use crate::show::Param;
+use crate::show::{Drives, Param};
 
 /// The fixture editor's fields: the type's, the mode's, a control's (by
 /// its place in the mode) and a range's (control, range).
@@ -62,6 +62,11 @@ pub enum Field {
     RemotePort,
     /// A value in the programmer, for the selected channels.
     Param(Param),
+    /// The rate, size and spread of the selected channels' effect on
+    /// their intensity, color or position.
+    EffectRate(Drives),
+    EffectSize(Drives),
+    EffectSpread(Drives),
     /// The selected channels' color as hex, hue, saturation, brightness.
     Hex,
     Hue,
@@ -81,7 +86,7 @@ impl Field {
 
     /// Sets the programmer, not the show.
     pub fn is_programmer(self) -> bool {
-        matches!(self, Field::Param(_) | Field::Hex | Field::Hue | Field::Saturation | Field::Brightness)
+        matches!(self, Field::Param(_) | Field::Hex | Field::Hue | Field::Saturation | Field::Brightness | Field::EffectRate(_) | Field::EffectSize(_) | Field::EffectSpread(_))
     }
 }
 

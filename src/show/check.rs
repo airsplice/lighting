@@ -23,7 +23,8 @@ impl Show {
     /// to 63999 becomes 1, an MSC device above 127 becomes the all-call
     /// (127), a fade that is negative or not a number becomes 0, a follow
     /// that is negative or not a number is dropped, and a level that is not
-    /// a number is dropped (the cue then does not set it).
+    /// a number is dropped (the cue then does not set it), and an effect's
+    /// rate, size, spread and phase are brought into range (`Effect::check`).
     ///
     /// Left alone: a fixture whose footprint runs past address 512. An
     /// edited fixture type can legitimately grow into it, the channels past
@@ -76,6 +77,13 @@ impl Show {
                 if levels.len() != before {
                     fixed.push(format!("cue {}: values that are not numbers were dropped", cue.number));
                 }
+            }
+            let mut put_right = false;
+            for started in &mut cue.effects {
+                put_right |= started.effect.check();
+            }
+            if put_right {
+                fixed.push(format!("cue {}: an effect's numbers were out of range: put in range", cue.number));
             }
         }
         self.stamp();

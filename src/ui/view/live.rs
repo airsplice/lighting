@@ -18,14 +18,15 @@ impl Console {
         let per_row = (((width + TILE_GAP) / (TILE_WIDTH + TILE_GAP)).floor() as usize).max(1);
         let rows = desk.show.patch.len().div_ceil(per_row);
         let grid = gpui::uniform_list("live-tiles", rows, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-            let look = this.desk.read(cx).look();
+            let look = this.desk.read(cx).moving_look();
+            let effects = this.desk.read(cx).effects_shown();
             let patch = &this.desk.read(cx).show.patch;
             let patch = &patch[(range.start * per_row).min(patch.len())..(range.end * per_row).min(patch.len())];
             let mut made = Vec::new();
             for row in patch.chunks(per_row) {
                 let mut tiles = div().h(px(TILE_HEIGHT + TILE_GAP)).flex().flex_none().items_start().gap(px(TILE_GAP));
                 for f in row {
-                    tiles = tiles.child(this.channel_tile(f, &look, cx));
+                    tiles = tiles.child(this.channel_tile(f, &look, &effects, cx));
                 }
                 made.push(tiles);
             }
@@ -89,7 +90,7 @@ impl Console {
     }
 
     /// One channel's tile.
-    fn channel_tile(&self, f: &crate::show::Fixture, look: &crate::engine::Look, cx: &Context<Self>) -> impl IntoElement {
+    fn channel_tile(&self, f: &crate::show::Fixture, look: &crate::engine::Look, effects: &std::collections::BTreeMap<crate::show::Slot, (crate::engine::Run, bool)>, cx: &Context<Self>) -> impl IntoElement {
         let desk = self.desk.read(cx);
             let channel = f.channel;
             let selected = desk.selected.contains(&channel);
@@ -107,6 +108,8 @@ impl Console {
                 (_, _, Some(clip)) => Some(format!("Clip {}", clip.format(get(Param::CLIP, 0.0)))),
                 _ => None,
             };
+            // An effect running on it, and whether any is by hand.
+            let running = effects.range((channel, Drives::Intensity)..=(channel, Drives::Position)).map(|(_, (_, by_hand))| *by_hand).reduce(|a, b| a || b);
             let has_color = desk.has_color(channel);
             let swatch = has_color.then(|| {
                 match desk.shown_rgb_in(channel, look) {
@@ -140,7 +143,10 @@ impl Console {
                         .items_center()
                         .gap(px(4.))
                         .child(mono(channel.to_string()).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(if selected { Theme::accent() } else { Theme::text_muted() }))
-                        .child(one_line(div().text_xs().text_color(Theme::text_placeholder())).child(f.name.clone())),
+                        .child(one_line(div().flex_1().text_xs().text_color(Theme::text_placeholder())).child(f.name.clone()))
+                        .when_some(running, |el, by_hand| {
+                            el.child(mono("FX").debug_selector(move || format!("fx {channel}")).flex_none().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(if by_hand { Theme::error() } else { Theme::accent() }))
+                        }),
                 )
                 .child(
                     div()

@@ -46,6 +46,7 @@ impl Desk {
         self.show.remove_fixture(channel);
         self.selected.remove(&channel);
         self.engine.programmer.retain(|(c, _), _| *c != channel);
+        self.engine.effects.retain(|(c, _), _| *c != channel);
         self.push_frame();
     }
 

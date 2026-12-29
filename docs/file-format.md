@@ -34,6 +34,13 @@ lighting:
     follow: 2              # seconds after it starts, optional
     moves:                 # only what the cue changes, 0 to 1
       21: {Intensity: 0.8, Pan: 0.35, Tilt: 0.6}
+    effects:               # the effects the cue starts, optional
+    - preset: circle       # pulse, wave, chase, flicker, rainbow, circle, pan_sweep or tilt_sweep
+      rate: 0.25           # cycles a second
+      size: 0.1            # how far it swings, 0 to 1
+      channels: [21]       # the fixtures it runs across, in order
+    release:               # the effects from earlier cues it stops, optional
+      intensity: [21]      # by what they drive: intensity, color or position
     osc: /airsplice/clip/2
     msc: GO 2
   types:

@@ -3,6 +3,21 @@
 use super::*;
 use crate::show::{Cue, CueNumber};
 
+/// What a cue does to effects, in words: "Starts Wave on 1 thru 6. Stops
+/// effects on 11." None when it does nothing to them.
+fn effects_said(cue: &Cue) -> Option<String> {
+    let starts: Vec<String> = cue.effects.iter().map(|s| format!("{} on {}", s.effect.preset.label(), channel_list(s.on()))).collect();
+    let stops: std::collections::BTreeSet<u32> = cue.release.values().flatten().copied().collect();
+    let mut said = Vec::new();
+    if !starts.is_empty() {
+        said.push(format!("Starts {}.", starts.join(", ")));
+    }
+    if !stops.is_empty() {
+        said.push(format!("Stops effects on {}.", channel_list(stops)));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 impl Console {
     pub(super) fn render_cues(&self, cx: &Context<Self>) -> AnyElement {
         let desk = self.desk.read(cx);
@@ -116,7 +131,7 @@ impl Console {
     pub(super) fn render_cue_editor(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let desk = self.desk.read(cx);
         let number = desk.cue_selected?;
-        desk.show.cues.iter().find(|c| c.number == number)?;
+        let cue = desk.show.cues.iter().find(|c| c.number == number)?;
         let row = |label: &str, field: Field, placeholder: &str, cx: &Context<Self>| {
             div()
                 .flex()
@@ -169,6 +184,7 @@ impl Console {
                 )
                 .child(row("OSC", Field::CueOsc, "/airsplice/clip/2", cx))
                 .child(row("MSC", Field::CueMsc, "GO 2", cx))
+                .children(effects_said(cue).map(|said| div().debug_selector(|| "cue effects".into()).text_xs().text_color(Theme::text_muted()).child(said)))
                 .child(div().text_xs().text_color(Theme::text_placeholder()).child("Fade and follow in seconds. Follow starts the next cue that long after this one."))
                 .into_any_element(),
         )
