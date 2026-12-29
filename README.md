@@ -190,6 +190,61 @@ The cue editor says what a cue starts and stops, and effects can be set
 blind. The grand master and Blackout apply to an effect on intensity as
 to any intensity.
 
+**Custom presets and the timeline.** Beside the built-in presets a show
+keeps presets of your own, drawn on a timeline. In the Effects section,
+**+ New** makes one and opens it in the timeline, which lies across the
+window over the playback bar; the slider button beside a custom preset's
+name opens that one. **Copy to edit**, beside a running Pulse, Wave, Chase,
+Circle, Pan sweep or Tilt sweep, makes a custom preset that does the same
+(with the rate, size and spread it is running at) to change from there. A
+Chase is copied for the number of fixtures it is running on. Flicker is
+random and Rainbow goes round the color wheel, which points cannot say, so
+those two have no copy.
+
+A custom preset is one cycle of motion. It has a **track** for each thing
+it drives: Intensity, Color, Pan and Tilt, one of each at most. A track has
+**points** along the cycle, and each point has:
+
+| | Means |
+|---|---|
+| At | Where in the cycle, 0 to 1 |
+| Value | On Intensity, Pan and Tilt: how far from the fixture's own value, -1 to 1. The effect's Size scales it (a point at 1 with a Size of 20% is 20% up), and the result never passes the ends of the range. On Color: a color, typed as hex; Size is how much of the fixture's color becomes it, as with Rainbow |
+| Curve | How it gets to the next point: **Smooth** (eased), **Linear** (at an even pace) or **Step** (held, then a jump) |
+
+The cycle loops: after the last point a track goes on to the first, so
+nothing jumps unless a Step asks for it. One point alone is that value all
+the time, and a track with no points does nothing. Two smooth points, one
+up and one down, are a sine wave.
+
+In the timeline the ruler is one cycle, with the seconds at the preset's
+rate, and each track is a row with its name at the left:
+
+| To | Do |
+|----|----|
+| Add a track, or take one off | Click its name under the rows; click the cross beside a row's name |
+| Add a point | Click on a row. It starts at the value the curve has there |
+| Move a point | Drag it sideways for its time and up or down for its value. It keeps to sixteenths of the cycle and steps of 0.05; hold Shift for small steps. It cannot pass the points either side of it |
+| Type a point's numbers | Click the point, then its At, Value (or Hex) and curve in the row over the ruler |
+| Remove a point | Click it and press Delete or Backspace, or click **Remove** |
+| Name it, and set what it starts with | Type its Name, Rate, Size and Spread over the ruler. They are what an effect running it starts with; a cue's effect keeps its own |
+| See it run | Select fixtures and click **Play**: it runs on them as an effect by hand, so the stage and the tiles show it, and the playhead keeps step with the first fixture. **Stop** takes off what Play started and leaves what the cues run |
+| Look at one moment | Press or drag on the ruler: the preview is held at that moment of the cycle. Let go and it runs on if it was running; if it was not, it stays held until you click Play |
+| Put it back | **Revert** puts the preset back as it was when the timeline was opened on it |
+| Copy or delete it | **Duplicate** and **Delete**. Deleting one that cues start asks first, and takes it out of those cues |
+
+Drag the timeline's top edge to make it taller, and click **Timeline** to
+fold it down to its heading. A preset changed while it runs changes on
+stage at once. There is no undo: a drag is one change, and Revert is the
+way back.
+
+A custom preset's button starts and stops it on the selection as a
+built-in one's does, and it is recorded, tracked, released and brought
+back by BACK the same way. One with tracks for several things (intensity
+and pan, say) runs on each of them, started together; each then has its
+own Rate, Size and Spread in the programmer. Cues refer to a custom preset
+by a number of its own, so renaming it changes nothing in them. Presets are
+saved in the show file.
+
 **Playback.** GO fades from whatever is on stage (even mid-fade) to the next
 cue. BACK returns to the cue before in one second, sending no triggers.
 Release fades the cue list out. The master scales every intensity, and
@@ -372,11 +427,15 @@ The format is described in [docs/file-format.md](docs/file-format.md).
 ## Known limitations
 
 - One cue list, with one fade time per cue (no split up and down times).
-- Effects are the presets with a rate, a size and a spread: no timeline
-  and no shapes of your own yet. They run across the selection in channel
-  order, and remote control does not start or stop them except through the
-  cues they are in.
-- No undo.
+- Effects run across the selection in channel order, and remote control
+  does not start or stop them except through the cues they are in.
+- A custom preset is one cycle on tracks for intensity, color, pan and
+  tilt: no other parameters, no cycles of different lengths in one preset,
+  and colors blend in red, green and blue. Flicker and Rainbow cannot be
+  copied into one. The timeline has no zoom, and a color point's value is
+  typed, not picked.
+- No undo. In the timeline, Revert puts a preset back as it was when it
+  was opened.
 - MIDI Show Control out is macOS only for now. MIDI fixtures work on macOS,
   Linux (ALSA) and Windows.
 - USB DMX interfaces and MIDI fixtures have been tested against pseudo

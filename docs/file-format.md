@@ -39,10 +39,21 @@ lighting:
       rate: 0.25           # cycles a second
       size: 0.1            # how far it swings, 0 to 1
       channels: [21]       # the fixtures it runs across, in order
+    - preset: 1            # a custom preset, by its id under presets
+      drives: intensity    # which of the things it has a track for
+      channels: [21]
     release:               # the effects from earlier cues it stops, optional
       intensity: [21]      # by what they drive: intensity, color or position
     osc: /airsplice/clip/2
     msc: GO 2
+  presets:                 # the custom presets, optional
+  - id: 1
+    name: Breathe
+    rate: 0.5              # what an effect running it starts with
+    size: 0.2
+    intensity:             # a track: its points through one cycle
+    - {at: 0.25, value: 1}
+    - {at: 0.75, value: -1, curve: linear}
   types:
   - key: airsplice/moving-head
     manufacturer: ''
@@ -67,6 +78,7 @@ lighting:
 | `output` | where DMX, OSC and MIDI Show Control go |
 | `patch` | the fixtures, by channel |
 | `cues` | the cues, in order |
+| `presets` | the [custom presets](#presets): effects drawn in this show; optional |
 | `types` | the fixture types the patch uses |
 
 The section's `version` changes only when one of its keys changes meaning
@@ -136,7 +148,8 @@ tilt, around the values they have. A cue lists the ones it starts under
 
 | Key | Meaning |
 |---|---|
-| `preset` | `pulse`, `wave`, `chase` or `flicker` (on intensity), `rainbow` (on color), `circle`, `pan_sweep` or `tilt_sweep` (on position) |
+| `preset` | `pulse`, `wave`, `chase` or `flicker` (on intensity), `rainbow` (on color), `circle`, `pan_sweep` or `tilt_sweep` (on position); or a number, the `id` of one of the show's [custom presets](#presets) |
+| `drives` | with a custom preset, which of the things it has a track for this effect drives: `intensity`, `color` or `position` (its pan and tilt tracks together). Required with one, and not written with a built-in preset. A custom preset with tracks for several things is started as one effect for each |
 | `rate` | cycles a second, 0 to 10; absent for 1 |
 | `size` | how far it swings either side of the fixture's own value, as a part of the parameter's range, 0 to 1 (for `rainbow`, how much of the color is the rainbow's); absent for 1 |
 | `spread` | how much of a cycle the fixtures are apart, from the first to the end of the list: 0 all together, 1 one wave across them, negative the other way, -16 to 16; absent for 0 |
@@ -156,6 +169,42 @@ A rate, size, spread or phase outside its range, or not a number, is
 brought into range when the show is read, a channel listed twice is kept
 once, and an effect whose `only` names none of its `channels` is dropped;
 each is logged.
+
+### `presets`
+
+The show's custom presets: effects drawn in the console's timeline. Each
+is one cycle of motion, as points on tracks. The key is absent in a show
+with none.
+
+| Key | Meaning |
+|---|---|
+| `id` | the number effects refer to it by (`preset: 1`). It stays when the preset is renamed; no two presets share one |
+| `name` | what it is called in the console; no two presets share one, nor a built-in preset's |
+| `rate`, `size`, `spread` | what an effect running it starts with, as an effect's own; absent for 1, 1 and 0. A cue's effect keeps its own once recorded |
+| `intensity`, `color`, `pan`, `tilt` | a track each: its points, in the order they come in the cycle. Absent when the preset has no such track; `pan` and `tilt` both drive position |
+
+A point:
+
+| Key | Meaning |
+|---|---|
+| `at` | where in the cycle, 0 to 1 |
+| `value` | on `intensity`, `pan` and `tilt`: how far from the fixture's own value, -1 to 1, which the effect's `size` scales; the result is held to the parameter's range |
+| `color` | on `color`: red, green and blue, each 0 to 1. The effect's `size` is how much of the fixture's color becomes it, as with `rainbow` |
+| `curve` | how it gets to the next point: `smooth` (eased, as half a sine wave is), `linear` (at an even pace) or `step` (held, then a jump); absent for `smooth` |
+
+The cycle loops: the last point goes on to the first, so there is no jump
+unless a `step` asks for one. A track with one point is that value all the
+time, and a track with no points does nothing. Colors blend in red, green
+and blue.
+
+When the show is read, a point whose `at`, `value` or `color` is not a
+number, or that has a `color` on a level track or a `value` on `color`, is
+dropped; the rest are held to their ranges and put in order of `at`; a
+track keeps its first 256 points; a preset whose `id` is missing or
+another's is given a new one, and one whose name is missing or another's
+is renamed; each is logged. An effect whose `preset` is a number the show
+has no preset for is kept and does nothing, and the console says which cue
+starts it when the show is opened.
 
 ### `types`
 

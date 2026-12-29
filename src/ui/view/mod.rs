@@ -98,14 +98,13 @@ impl Render for Console {
             context.add("editing");
         }
         let center = match self.view {
-            // The timeline is under the channels, between the cue list and
-            // the programmer, which stay as they are beside it.
-            View::Live => match self.render_timeline(cx).filter(|_| !self.desk.read(cx).show.patch.is_empty()) {
-                Some(timeline) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.render_live(window, cx)).child(timeline).into_any_element(),
-                None => self.render_live(window, cx),
-            },
+            View::Live => self.render_live(window, cx),
             View::Patch => self.render_patch(cx),
         };
+        // The timeline is across the window under the cue list, the
+        // channels and the programmer, over playback: as wide as there is,
+        // since its ruler is a whole cycle.
+        let timeline = self.render_timeline(cx).filter(|_| self.view == View::Live && !self.desk.read(cx).show.patch.is_empty());
         let settings = self.render_settings(window, cx);
         div()
             .id("root")
@@ -172,6 +171,7 @@ impl Render for Console {
                     .child(center)
                     .when(self.view == View::Live && !self.desk.read(cx).show.patch.is_empty(), |el| el.child(self.render_programmer(cx))),
             )
+            .children(timeline)
             .child(self.render_playback(cx))
             .child(self.render_status_bar(cx))
             .children(settings)

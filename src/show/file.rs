@@ -424,6 +424,11 @@ mod tests {
         let circle = &show.cues[0].effects[0].effect;
         assert_eq!((circle.preset, circle.rate, circle.size, circle.spread, circle.channels.clone()), (Preset::Circle, 0.25, 0.1, 0.0, vec![21]));
         assert_eq!(show.cues[0].release[&Drives::Intensity].iter().copied().collect::<Vec<_>>(), [21]);
+        let breathe = &show.presets[0];
+        assert_eq!((breathe.id, breathe.name.as_str(), breathe.rate, breathe.size), (1, "Breathe", 0.5, 0.2));
+        assert_eq!(breathe.tracks[&Track::Intensity], [Point::level(0.25, 1.0, Curve::Smooth), Point::level(0.75, -1.0, Curve::Linear)]);
+        assert_eq!(show.cues[0].effects[1].effect.preset, Preset::Custom(1, Drives::Intensity));
+        assert!(show.clone().checked().unwrap().1.is_empty(), "nothing in it to put right");
     }
 
     #[test]

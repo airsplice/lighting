@@ -104,6 +104,7 @@ since UDP loses datagrams. OSC host names are looked up once and kept for a minu
 | `mod.rs` | `Show`: the patch, the cues, the fixture types the patch uses and the output settings; patching, and each fixture's parameters |
 | `param` | `Param`: a control's name, copied freely; `Info`: how a control's values are typed, shown, faded and homed |
 | `effect` | `Effect`: a preset with its rate, size, spread, phase and fixtures in order, and `Effect::at`, what it does to the fixture at a place in that list a time after it started; how a cue starts and stops effects (`Cue::effects`, `Cue::release`) |
+| `custom` | `Custom`: a preset drawn in the show, its tracks (`Track`) and their points (`Point`, `Curve`); `sample`, what a track is at a moment of the cycle; `Custom::check`, and the show's list of them (ids, names, the cues that start one, ones that are missing) |
 | `library` | the console's own types (and the kinds of version 1 shows), and `Library`: searching them with the Open Fixture Library and the types made or imported here |
 | `cue_number` | `CueNumber`: 1, 2.5, 10.25, kept in thousandths so it sorts exactly |
 | `file` | reading and writing the `lighting` section of an `.airsplice` file, keeping the other tools' sections |
@@ -136,8 +137,18 @@ size. The only thing remembered is when each effect started
 goes or an effect is started by hand, so the same effect in a later cue
 runs on in step and a copy of the engine on the DMX thread gives the same
 levels at the same time. `write_effects` is `write` for effects: cue only.
-A timeline would be another way to make the same data, with each
-fixture's place and the effect's phase set by where it is drawn.
+
+A custom preset (`show::custom`) is more data of the same kind: points on
+tracks, kept in `Show::presets`. An effect runs one as `Preset::Custom(id,
+drives)`: the id, which survives a rename, and which slot of the fixture
+this effect drives, so everything that works a slot at a time (tracking,
+cue only, the programmer) needs to know nothing about them. A preset with
+tracks for several slots is started as one effect for each, at the same
+moment, which keeps them in step. `Effect::at_with` takes the show's
+presets and `animate` passes them; they travel to the DMX thread inside
+the copy of the show it already plays from, so nothing is locked to read
+them, and an edit reaches the output with the next `publish`. A preset
+that is not there, or a track with no points, moves nothing.
 
 ## Output (`src/output/`)
 
@@ -162,7 +173,7 @@ no GPUI in it, and does what the operator does to those:
 | Module | Does |
 |---|---|
 | `mod.rs` | GO, GO to a cue, BACK, Release, `playing` (the hold that keeps playback from starting anything by itself across a change), the tick's side of playback, Record, Update, Clear, blackout and the master, deleting and renumbering cues, blind, the look and value sources shown |
-| `effects` | which presets the selected channels can run, and starting, adjusting and stopping effects by hand or in the cue edited blind |
+| `effects` | which presets the selected channels can run, and starting, adjusting and stopping effects by hand or in the cue edited blind; a custom preset as an effect for each thing it drives, and taking one out of the show |
 | `programmer` | which controls a value reaches on the selected channels (shared parameters such as Intensity stand for every control doing that), setting values by hand or into the cue edited blind, the colors shown |
 | `patch` | adding and removing fixtures, where the output goes, and `retype`: a changed fixture type put in place of the patched one, its fixtures, cue values and programmer values following renamed modes and controls |
 
@@ -191,6 +202,23 @@ editor, menus, the drag) and these models, and coordinates between them:
 | `selection` | how a click changes which channels are selected; the color mode |
 | `patch`'s `AddForm` | the add form: the type and mode chosen, how many and where, following the next free channel and address, and the Hue lights chosen, patched all or none |
 | `type_editor` | the fixture type being made or changed and every edit to it: modes, controls, channels and widths, MIDI kinds, ranges, and the typed fields, checked |
+| `timeline` | the custom preset open in the timeline, as it was when it was opened (for Revert), the point selected, the drag, and the preview: the effects Play started and where in the cycle it is |
+
+**The timeline, `ui/console/timeline.rs` and `ui/view/timeline.rs`.** The
+editor for a custom preset, laid out as Airsplice Graphics lays out its
+own (a heading that folds, a ruler, rows with a name at the left, a
+playhead, a top edge that drags), from this console's own widgets. Every
+edit goes into the show through `edit_preset`, which runs `Custom::check`
+on the result, so what a drag makes is held to the same ranges as what a
+file says. A drag changes the show at every move (the output follows) and
+marks it changed once, when the button comes up. The rows are drawn from
+`custom::sample`, the function the engine plays from, in pieces. The
+preview is nothing new to the engine: `Desk::custom_effects` makes the
+effects the preset's button would, `Engine::start_effect` starts them by
+hand, and `Engine::end_effect` takes those off and nothing else. Holding
+the playhead starts them with no rate and a phase. There is no undo
+anywhere in the console, so none here: Revert writes back the copy taken
+when the preset was opened.
 
 **Kept files, `kept`.** What the console keeps for itself beside the
 working show is read and written through `airsplice_file::store::Store`

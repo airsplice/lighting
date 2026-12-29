@@ -335,6 +335,9 @@ fn a_built_in_preset_is_copied_into_a_custom_one_that_does_the_same(cx: &mut gpu
         click(cx, "effects stop", Modifiers::none());
     }
     // A circle: pan and tilt, on a moving head (pan at 141, tilt at 143).
+    // The timeline is across the window, so the programmer is shorter
+    // while it is open: closed, and then folded, to reach what is low in it.
+    click(cx, "timeline-close", Modifiers::none());
     click(cx, "tile 21", Modifiers::none());
     set_time(&view, cx, 200.0);
     click(cx, "effect Circle", Modifiers::none());
@@ -345,6 +348,7 @@ fn a_built_in_preset_is_copied_into_a_custom_one_that_does_the_same(cx: &mut gpu
     let was = [0.5, 1.0, 1.7, 2.9, 3.6].map(|t| head(&view, cx, 200.0 + t));
     click(cx, "copy Circle", Modifiers::none());
     assert_eq!(view.read_with(cx, |c, cx| c.timeline_preset(cx).unwrap().tracks.keys().copied().collect::<Vec<_>>()), [Track::Pan, Track::Tilt]);
+    click(cx, "timeline-toggle", Modifiers::none());
     click(cx, "effects stop", Modifiers::none());
     set_time(&view, cx, 300.0);
     click(cx, "effect Circle copy", Modifiers::none());
@@ -354,6 +358,7 @@ fn a_built_in_preset_is_copied_into_a_custom_one_that_does_the_same(cx: &mut gpu
     }
     // The timeline's Duplicate copies the one open, under a name of its own.
     click(cx, "timeline-duplicate", Modifiers::none());
+    click(cx, "timeline-close", Modifiers::none());
     assert_eq!(view.read_with(cx, |c, cx| c.desk.read(cx).show.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>()), ["Chase copy", "Wave copy", "Pulse copy", "Circle copy", "Circle copy copy"]);
     // Random and the color wheel cannot be drawn as points: no copy is offered.
     click(cx, "effects stop", Modifiers::none());
@@ -361,4 +366,55 @@ fn a_built_in_preset_is_copied_into_a_custom_one_that_does_the_same(cx: &mut gpu
     click(cx, "effect Rainbow", Modifiers::none());
     click(cx, "effect Flicker", Modifiers::none());
     assert!(cx.debug_bounds("copy Rainbow").is_none() && cx.debug_bounds("copy Flicker").is_none());
+}
+
+#[gpui::test]
+fn a_preset_with_tracks_for_several_things_takes_each_on_a_fixture(cx: &mut gpui::TestAppContext) {
+    use crate::show::custom::Point as Dot;
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    // Intensity and pan: on a moving head both, on a dimmer intensity alone.
+    let id = view.update(cx, |c, cx| {
+        let tracks = [(Track::Intensity, vec![Dot::level(0.0, 0.5, Curve::Smooth)]), (Track::Pan, Custom::from_builtin(Preset::PanSweep, 1).unwrap().remove(&Track::Pan).unwrap())];
+        let id = c.desk.as_mut(cx).add_preset(Custom { rate: 1.0, size: 0.2, tracks: tracks.into(), ..Custom::new(0, "Nod") });
+        cx.notify();
+        id
+    });
+    click(cx, "tile 21", Modifiers::none());
+    click(cx, "tile 1", Modifiers::shift());
+    click(cx, "effect Nod", Modifiers::none());
+    let slots = |view: &gpui::Entity<Console>, cx: &mut VisualTestContext| view.read_with(cx, |c, cx| c.desk.read(cx).engine.effects.iter().map(|(slot, run)| (*slot, run.as_ref().map(|r| (r.effect.preset, r.effect.channels.clone())))).collect::<Vec<_>>());
+    assert_eq!(
+        slots(&view, cx),
+        [
+            ((1, Drives::Intensity), Some((Preset::Custom(id, Drives::Intensity), vec![1, 21]))),
+            ((21, Drives::Intensity), Some((Preset::Custom(id, Drives::Intensity), vec![1, 21]))),
+            ((21, Drives::Position), Some((Preset::Custom(id, Drives::Position), vec![21]))),
+        ]
+    );
+    // The head's pan (at 141) is at its top a quarter of a second in: 20% up from the middle.
+    at(&view, cx, 0.25);
+    assert_eq!(dmx(&view, cx, 141), 0xb3);
+    // Each is tuned by itself, as the effect on that thing.
+    assert!(cx.debug_bounds("field-EffectRate(Intensity)").is_some() && cx.debug_bounds("field-EffectRate(Position)").is_some());
+    // Its button again stops all of it.
+    click(cx, "effect Nod", Modifiers::none());
+    assert_eq!(slots(&view, cx), []);
+}
+
+#[gpui::test]
+fn a_cue_that_starts_a_preset_the_show_does_not_have_does_nothing_and_says_so(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    view.update(cx, |c, cx| {
+        let mut show = Show::demo();
+        show.cues[0].effects = vec![show::Started { effect: Effect::new(Preset::Custom(7, Drives::Intensity), vec![1, 2, 3]), only: Vec::new() }];
+        c.load_show(show, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let notice = view.read_with(cx, |c, cx| c.desk.read(cx).notice.clone());
+    assert_eq!(notice, Some(("In cue 1: it starts custom preset 7, which is not in the show: that effect does nothing".into(), true)));
+    // The cue plays, and its look is as it would be without the effect.
+    cx.simulate_keystrokes("space");
+    assert_eq!((fronts(&view, cx, 10.25), fronts(&view, cx, 10.75)), ([179, 179, 179], [179, 179, 179]));
 }

@@ -1,4 +1,4 @@
-//! The timeline under the channels: the custom preset open in it, one
+//! The timeline across the window, over playback: the custom preset open in it, one
 //! cycle across a ruler, with a row for each track and the track's points
 //! on it. Laid out as Airsplice Graphics lays out its own: a heading that
 //! is all that shows when it is folded, a ruler with ticks and the
@@ -101,7 +101,16 @@ impl Console {
             return Some(panel.into_any_element());
         }
         let rows = preset.tracks.iter().map(|(track, points)| self.timeline_row(*track, points, at, cx)).collect::<Vec<_>>();
-        let rows = if rows.is_empty() { vec![div().px(px(10.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("No tracks yet. Add one for what the preset is to drive.").into_any_element()] } else { rows };
+        // Under them, the tracks it could still be given.
+        let missing = Track::ALL.into_iter().filter(|t| !preset.tracks.contains_key(t)).map(|track| {
+            pill(gpui::SharedString::from(format!("timeline-add-{track:?}")), track.label(), false)
+                .debug_selector(move || format!("timeline-add-{}", track.label()))
+                .on_click(cx.listener(move |this, _, _, cx| this.add_track(track, cx)))
+        }).collect::<Vec<_>>();
+        let add = (!missing.is_empty()).then(|| {
+            let says = if preset.tracks.is_empty() { "No tracks yet. Add one for what the preset is to drive:" } else { "Add a track:" };
+            div().h(px(RULER)).flex_none().flex().items_center().gap(px(6.)).px(px(10.)).child(div().flex_none().text_xs().text_color(Theme::text_placeholder()).child(says)).children(missing)
+        });
         let edge = div()
             .id("timeline-edge")
             .debug_selector(|| "timeline-edge".into())
@@ -121,25 +130,19 @@ impl Console {
                 .child(self.timeline_fields(cx))
                 .child(self.timeline_point_fields(cx))
                 .child(div().h(px(RULER)).flex_none().flex().border_t_1().border_b_1().border_color(Theme::border_variant()).child(div().w(px(NAMES)).flex_none().border_r_1().border_color(Theme::border_variant())).child(self.timeline_ruler(cycle, at, cx)))
-                .child(div().id("timeline-rows").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows))
+                .child(div().id("timeline-rows").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(rows).children(add))
                 .child(edge)
                 .into_any_element(),
         )
     }
 
-    /// The preset's own fields: its name, the rate, size and spread it
-    /// starts with, and the tracks it could still be given.
+    /// The preset's own fields: its name, and the rate, size and spread it
+    /// starts with.
     fn timeline_fields(&self, cx: &Context<Self>) -> gpui::Div {
-        let Some(preset) = self.timeline_preset(cx) else { return div() };
         let labeled = |label: &'static str, field: Field, shown: String, width: f32| {
             div().flex().flex_none().items_center().gap(px(2.)).text_xs().child(div().text_color(Theme::text_muted()).child(label)).child(self.value_el(field, shown, Theme::text(), width, cx))
         };
         let text = |field: Field| self.field_text(field, cx);
-        let missing = Track::ALL.into_iter().filter(|t| !preset.tracks.contains_key(t)).map(|track| {
-            pill(gpui::SharedString::from(format!("timeline-add-{track:?}")), format!("+ {}", track.label()), false)
-                .debug_selector(move || format!("timeline-add-{}", track.label()))
-                .on_click(cx.listener(move |this, _, _, cx| this.add_track(track, cx)))
-        }).collect::<Vec<_>>();
         div()
             .h(px(FIELDS))
             .flex_none()
@@ -152,9 +155,7 @@ impl Console {
             .child(labeled("Rate", Field::PresetRate, format!("{}/s", text(Field::PresetRate)), 56.))
             .child(labeled("Size", Field::PresetSize, format!("{}%", text(Field::PresetSize)), 48.))
             .child(labeled("Spread", Field::PresetSpread, text(Field::PresetSpread), 44.))
-            .child(div().flex_1())
-            .when(!missing.is_empty(), |el| el.child(div().flex_none().text_xs().text_color(Theme::text_muted()).child("Add track")))
-            .children(missing)
+            .child(one_line(div().text_xs().text_color(Theme::text_placeholder())).child("What an effect running it starts with. Rate as cycles a second, or 4s for the seconds a cycle takes."))
     }
 
     /// The selected point's fields: where it is, its value or color, and
@@ -181,7 +182,7 @@ impl Console {
             .child(div().flex_none().text_color(Theme::text_muted()).child("To the next"))
             .children(curves)
             .child(div().flex_1())
-            .child(button("timeline-point-remove", "Remove point", None, Tone::Plain, true).debug_selector(|| "timeline-point-remove".into()).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("timeline-point-remove", "Remove", None, Tone::Plain, true).debug_selector(|| "timeline-point-remove".into()).on_click(cx.listener(|this, _, _, cx| {
                 this.delete_point(cx);
             })))
     }
