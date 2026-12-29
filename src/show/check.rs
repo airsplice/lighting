@@ -25,6 +25,13 @@ impl Show {
     /// that is negative or not a number is dropped, and a level that is not
     /// a number is dropped (the cue then does not set it), and an effect's
     /// rate, size, spread and phase are brought into range (`Effect::check`).
+    /// A custom preset's points are held to their ranges and put in order,
+    /// ones that are not numbers are dropped, and each preset is given an id
+    /// and a name of its own (`Show::check_presets`).
+    ///
+    /// Said, and left as it is: a cue that starts a custom preset the show
+    /// does not have. That effect does nothing, and the preset may yet be
+    /// put back.
     ///
     /// Left alone: a fixture whose footprint runs past address 512. An
     /// edited fixture type can legitimately grow into it, the channels past
@@ -86,6 +93,7 @@ impl Show {
                 fixed.push(format!("cue {}: an effect had numbers or channels no effect can have: put right", cue.number));
             }
         }
+        self.check_presets(&mut fixed);
         self.stamp();
         Ok((self, fixed))
     }

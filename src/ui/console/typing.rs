@@ -65,6 +65,7 @@ impl Console {
                     _ => number(e.spread),
                 }).unwrap_or_default()
             }
+            Field::PresetName | Field::PresetRate | Field::PresetSize | Field::PresetSpread | Field::PointAt | Field::PointValue | Field::PointColor => self.timeline_text(field, cx),
             Field::Hex => desk.shown_rgb().map(color::to_hex).unwrap_or_default(),
             Field::Hue => format!("{}", self.shown_hsv(cx)[0].round() as u32 % 360),
             Field::Saturation => format!("{}", (self.shown_hsv(cx)[1] * 100.0).round() as u32),
@@ -93,6 +94,12 @@ impl Console {
             return;
         }
         let Some(editing) = self.editing.as_mut() else {
+            // Delete takes the point selected in the timeline off its track.
+            if matches!(ks.key.as_str(), "backspace" | "delete") && self.view == View::Live && !self.settings_open && self.delete_point(cx) {
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             // A number typed with channels selected is their intensity, as
             // on a desk's keypad: "5" "0" Enter sets 50%.
             let digit = ks.key_char.as_deref().filter(|c| c.len() == 1 && c.chars().all(|ch| ch.is_ascii_digit()));
@@ -308,6 +315,7 @@ impl Console {
                 let spread = number(text, "Spread: waves across the fixtures", -max, max)?;
                 self.tune_effect(d, |e| e.spread = spread, cx);
             }
+            Field::PresetName | Field::PresetRate | Field::PresetSize | Field::PresetSpread | Field::PointAt | Field::PointValue | Field::PointColor => self.apply_timeline_field(field, text, cx)?,
             Field::Hex => {
                 let rgb = color::parse_hex(text).ok_or("a hex color, such as #FF8000")?;
                 self.program_rgb(rgb, cx);

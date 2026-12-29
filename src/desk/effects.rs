@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::engine::{self, Hand, Run, runs};
-use crate::show::{Drives, Effect, Preset, Slot};
+use crate::show::{Custom, Drives, Effect, Preset, Slot};
 
 impl Desk {
     /// The presets on offer: those at least one selected fixture has the
@@ -66,6 +66,62 @@ impl Desk {
         let hand = runs(&effect).map(|(channel, run)| ((channel, preset.drives()), Some(run))).collect();
         let now = self.now();
         self.put_effects(hand, |d| d.engine.start_effect((*effect).clone(), now))
+    }
+
+    /// The custom preset `id` as effects across the selected fixtures that
+    /// can run it, in channel order: one for each thing it has a track
+    /// for, with the rate, size and spread the preset starts with.
+    pub fn custom_effects(&self, id: u32) -> Vec<Effect> {
+        let Some(preset) = self.show.custom(id) else { return Vec::new() };
+        let made = preset.drives().into_iter().filter_map(|drives| {
+            let runs = Preset::Custom(id, drives);
+            let channels: Vec<u32> = self.selected.iter().copied().filter(|c| self.show.can_run(*c, runs)).collect();
+            (!channels.is_empty()).then(|| Effect { rate: preset.rate, size: preset.size, spread: preset.spread, ..Effect::new(runs, channels) })
+        });
+        made.collect()
+    }
+
+    /// Start the custom preset `id` on the selected fixtures that can run
+    /// it, on everything it has a track for, at once and in step. None
+    /// when no selected fixture can run it; else whether a cue was changed.
+    pub fn start_custom(&mut self, id: u32) -> Option<bool> {
+        let effects: Vec<Arc<Effect>> = self.custom_effects(id).into_iter().map(Arc::new).collect();
+        if effects.is_empty() {
+            return None;
+        }
+        let hand = effects.iter().flat_map(|effect| runs(effect).map(|(channel, run)| ((channel, effect.drives()), Some(run)))).collect();
+        let now = self.now();
+        Some(self.put_effects(hand, |d| effects.iter().for_each(|effect| d.engine.start_effect((**effect).clone(), now))))
+    }
+
+    /// Whether any selected channel shows the custom preset `id` running.
+    pub fn custom_running(&self, id: u32) -> bool {
+        self.effects_shown().iter().any(|((channel, _), (run, _))| self.selected.contains(channel) && matches!(run.effect.preset, Preset::Custom(i, _) if i == id))
+    }
+
+    /// Stop the custom preset `id` on the selected channels, on everything
+    /// it drives. Whether a cue was changed.
+    pub fn stop_custom(&mut self, id: u32) -> bool {
+        let slots: Vec<Slot> = self.effects_shown().into_iter().filter(|((channel, _), (run, _))| self.selected.contains(channel) && matches!(run.effect.preset, Preset::Custom(i, _) if i == id)).map(|(slot, _)| slot).collect();
+        if slots.is_empty() {
+            return false;
+        }
+        let hand = slots.iter().map(|slot| (*slot, None)).collect();
+        self.put_effects(hand, |d| d.engine.stop_effects(&d.show, &slots))
+    }
+
+    /// Add `preset` to the show. Its id.
+    pub fn add_preset(&mut self, preset: Custom) -> u32 {
+        self.show.add_preset(preset)
+    }
+
+    /// Take the custom preset `id` out of the show and the cues that start
+    /// it, and stop it wherever it runs by hand.
+    pub fn remove_preset(&mut self, id: u32) {
+        self.playing(|d| {
+            d.show.remove_preset(id);
+            d.engine.forget_preset(id);
+        });
     }
 
     /// Stop the selected channels' effects: those driving `drives`, or all

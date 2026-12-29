@@ -12,6 +12,7 @@ mod playback;
 mod programmer;
 mod settings;
 mod status_bar;
+mod timeline;
 mod title_bar;
 
 use gpui::{
@@ -97,7 +98,12 @@ impl Render for Console {
             context.add("editing");
         }
         let center = match self.view {
-            View::Live => self.render_live(window, cx),
+            // The timeline is under the channels, between the cue list and
+            // the programmer, which stay as they are beside it.
+            View::Live => match self.render_timeline(cx).filter(|_| !self.desk.read(cx).show.patch.is_empty()) {
+                Some(timeline) => div().flex_1().min_w_0().min_h_0().flex().flex_col().child(self.render_live(window, cx)).child(timeline).into_any_element(),
+                None => self.render_live(window, cx),
+            },
             View::Patch => self.render_patch(cx),
         };
         let settings = self.render_settings(window, cx);
@@ -138,15 +144,22 @@ impl Render for Console {
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
+                    this.timeline_move(e.position, e.modifiers.shift, cx);
                     this.update_drag(e.position, e.modifiers.shift, cx);
                 } else if this.pointer.drag.is_some() {
                     this.end_drag(cx);
+                } else if this.timeline.grab.is_some() {
+                    this.timeline_up(cx);
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| {
                 if this.pointer.drag.is_some() {
                     this.update_drag(e.position, e.modifiers.shift, cx);
                     this.end_drag(cx);
+                }
+                if this.timeline.grab.is_some() {
+                    this.timeline_move(e.position, e.modifiers.shift, cx);
+                    this.timeline_up(cx);
                 }
             }))
             .child(self.render_title_bar(cx))

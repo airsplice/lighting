@@ -113,15 +113,12 @@ impl Console {
             .child(div().flex().flex_wrap().gap(px(4.)).children(buttons))
     }
 
-    /// Effects: the presets the selected channels can run, and the rate,
-    /// size and spread of each one running on them. None when the
-    /// selection can run none.
+    /// Effects: the built-in presets the selected channels can run, the
+    /// show's custom presets and the control that makes one, and the
+    /// rate, size and spread of each effect running on the selection.
     pub(super) fn render_effects(&self, cx: &Context<Self>) -> Option<gpui::Div> {
         let desk = self.desk.read(cx);
         let presets = desk.presets();
-        if presets.is_empty() {
-            return None;
-        }
         let running = desk.selected_effects();
         let pills = presets.into_iter().map(|preset| {
             // A preset that is running is clicked again to stop it.
@@ -129,7 +126,25 @@ impl Console {
             pill(gpui::SharedString::from(format!("effect-{preset:?}")), preset.label(), on)
                 .debug_selector(move || format!("effect {}", preset.label()))
                 .on_click(cx.listener(move |this, _, _, cx| if on { this.stop_effects(Some(preset.drives()), cx) } else { this.start_effect(preset, cx) }))
-        }).collect::<Vec<_>>();
+                .into_any_element()
+        });
+        // The show's custom presets after them, each with the control
+        // that opens it in the timeline, and then the one that makes one.
+        let custom = desk.show.presets.iter().flat_map(|preset| {
+            let (id, name, open) = (preset.id, preset.name.clone(), self.timeline.preset == Some(preset.id));
+            let (start, edit) = (format!("effect {name}"), format!("edit {name}"));
+            [
+                pill(gpui::SharedString::from(format!("effect-custom-{id}")), name, desk.custom_running(id))
+                    .debug_selector(move || start.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_custom(id, cx)))
+                    .into_any_element(),
+                icon_button(gpui::SharedString::from(format!("effect-edit-{id}")), Icon::Sliders, open, cx.listener(move |this, _, _, cx| this.open_timeline(id, cx)))
+                    .debug_selector(move || edit.clone())
+                    .into_any_element(),
+            ]
+        });
+        let new = pill("effect-new", "+ New", false).debug_selector(|| "effect new".into()).on_click(cx.listener(|this, _, _, cx| this.new_preset(cx))).into_any_element();
+        let pills = pills.chain(custom).chain([new]).collect::<Vec<_>>();
         let knob = |label: &'static str, field: Field, shown: String, color: Hsla| {
             div().flex().items_center().justify_between().text_xs().child(div().text_color(Theme::text_muted()).child(label)).child(self.value_el(field, shown, color, 64., cx))
         };
@@ -141,7 +156,23 @@ impl Console {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(one_line(div().text_xs().text_color(color)).child(format!("{} on {}", effect.preset.label(), channel_list(effect.channels.iter().copied()))))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(one_line(div().text_xs().text_color(color)).child(format!("{} on {}", desk.show.preset_label(effect.preset), channel_list(effect.channels.iter().copied()))))
+                        // A built-in preset that can be drawn as points is
+                        // copied into a custom one, to change in the timeline.
+                        .when(crate::show::Custom::from_builtin(effect.preset, 1).is_some(), |el| {
+                            let (copied, label) = ((**effect).clone(), effect.preset.label());
+                            el.child(
+                                pill(gpui::SharedString::from(format!("effect-copy-{drives:?}")), "Copy to edit", false)
+                                    .debug_selector(move || format!("copy {label}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.duplicate_preset(&copied, cx))),
+                            )
+                        }),
+                )
                 .child(knob("Rate", Field::EffectRate(drives), format!("{}/s", text(Field::EffectRate(drives))), color))
                 .child(knob("Size", Field::EffectSize(drives), format!("{}%", text(Field::EffectSize(drives))), color))
                 .child(knob("Spread", Field::EffectSpread(drives), text(Field::EffectSpread(drives)), color))

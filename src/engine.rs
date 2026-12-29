@@ -73,12 +73,17 @@ impl Run {
     }
 }
 
-/// `effect` on each of its fixtures.
-pub fn runs(effect: &Arc<Effect>) -> impl Iterator<Item = (u32, Run)> + '_ {
+/// What tells `effect` from every other: made from its data.
+fn id_of(effect: &Effect) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (effect.preset, effect.rate.to_bits(), effect.size.to_bits(), effect.spread.to_bits(), effect.phase.to_bits(), &effect.channels).hash(&mut hasher);
-    let id = hasher.finish();
+    hasher.finish()
+}
+
+/// `effect` on each of its fixtures.
+pub fn runs(effect: &Arc<Effect>) -> impl Iterator<Item = (u32, Run)> + '_ {
+    let id = id_of(effect);
     effect.channels.iter().enumerate().map(move |(place, channel)| (*channel, Run { effect: effect.clone(), place, id }))
 }
 
@@ -709,7 +714,7 @@ impl Engine {
                 if scale == 0.0 {
                     continue;
                 }
-                match run.effect.at(run.place, now - self.started_at(run.id)) {
+                match run.effect.at_with(run.place, now - self.started_at(run.id), &show.presets) {
                     Motion::Level(by) => {
                         each(Attribute::Intensity, &|v| v + by * scale);
                     }
@@ -795,6 +800,38 @@ impl Engine {
                 self.effects.remove(slot);
             }
         }
+    }
+
+    /// Take `effect` off the slots it was started on by hand, and leave
+    /// everything else as it is: what a cue runs there shows again, and a
+    /// slot where playback's was stopped by hand stays stopped. For an
+    /// effect started only to be looked at (the timeline's preview).
+    /// `was` is when the very same effect had started before this one was
+    /// (`start_of`, asked before `start_effect`): a cue running it carries
+    /// on in the step it was in.
+    pub fn end_effect(&mut self, effect: &Effect, was: Option<f64>) {
+        let id = id_of(effect);
+        self.effects.retain(|_, hand| hand.as_ref().is_none_or(|run| run.id != id));
+        self.started.retain(|(i, _)| *i != id);
+        self.started.extend(was.map(|at| (id, at)));
+    }
+
+    /// When `effect` started, if it is known to have.
+    pub fn start_of(&self, effect: &Effect) -> Option<f64> {
+        let id = id_of(effect);
+        self.started.iter().find(|(i, _)| *i == id).map(|(_, at)| *at)
+    }
+
+    /// Whether `effect` is on any slot by hand.
+    pub fn runs_by_hand(&self, effect: &Effect) -> bool {
+        let id = id_of(effect);
+        self.effects.values().flatten().any(|run| run.id == id)
+    }
+
+    /// Take every effect running the custom preset `id` off by hand: the
+    /// preset is gone from the show.
+    pub fn forget_preset(&mut self, id: u32) {
+        self.effects.retain(|_, hand| !hand.as_ref().is_some_and(|run| matches!(run.effect.preset, crate::show::Preset::Custom(i, _) if i == id)));
     }
 
     /// Give each effect that starts with a move to another cue its start,
@@ -2321,5 +2358,74 @@ mod tests {
         e.start_effect(Effect { rate: 0.0, size: 0.5, ..Effect::new(Preset::Rainbow, vec![11]) }, 0.0);
         assert_eq!(rgb(&e, 5.0), [255, 128, 128]);
     }
+    /// `pulsing` with its pulse drawn as a custom preset: a sine in two
+    /// smooth points.
+    fn drawn() -> Show {
+        use crate::show::{Curve, Custom, Point, Track};
+        let mut show = pulsing();
+        let id = show.add_preset(Custom { tracks: [(Track::Intensity, vec![Point::level(0.25, 1.0, Curve::Smooth), Point::level(0.75, -1.0, Curve::Smooth)])].into(), ..Custom::new(0, "Breathe") });
+        show.cues[0].effects = starts(Effect { preset: Preset::Custom(id, Drives::Intensity), ..pulse(&[1, 2]) });
+        show
+    }
+
+    #[test]
+    fn a_custom_preset_plays_from_a_cue_as_a_built_in_one_does() {
+        let show = drawn();
+        let mut e = Engine::new();
+        e.go(&show, 10.0);
+        assert!(e.is_animated(&show, 10.0));
+        // It comes in over the cue's second, as the pulse does.
+        assert_eq!((moving(&e, &show, 10.25, I1), moving(&e, &show, 10.75, I1)), (0.175, 0.225));
+        assert_eq!([11.0, 11.25, 11.5, 11.75].map(|t| moving(&e, &show, t, I1)), [0.5, 0.7, 0.5, 0.3]);
+        // It tracks through cue 2, held to the range at the top.
+        e.go(&show, 20.0);
+        assert_eq!((moving(&e, &show, 20.25, I1), moving(&e, &show, 20.25, I2), moving(&e, &show, 20.75, I2)), (0.7, 1.0, 0.8));
+        // Cue 3 releases it over its two seconds, and BACK brings it back.
+        e.go(&show, 30.0);
+        assert_eq!([30.25, 31.25, 32.25].map(|t| moving(&e, &show, t, I1)), [0.675, 0.575, 0.5]);
+        e.back(&show, 40.0);
+        assert_eq!((moving(&e, &show, 40.25, I1), moving(&e, &show, 41.25, I1)), (0.55, 0.7));
+        // The DMX thread's copy plays the same, and by hand it runs at once.
+        assert_eq!(e.replica().universes(&show, 41.25), e.universes(&show, 41.25));
+        let mut hand = Engine::new();
+        hand.programmer.insert(I1, 0.5);
+        hand.start_effect(show.cues[0].effects[0].effect.clone(), 5.0);
+        assert_eq!((moving(&hand, &show, 5.25, I1), hand.set_by_hand()), (0.7, 3));
+        hand.end_effect(&show.cues[0].effects[0].effect, None);
+        assert_eq!((moving(&hand, &show, 5.25, I1), hand.set_by_hand()), (0.5, 1), "ended, and what else is set by hand left");
+    }
+
+    #[test]
+    fn a_custom_preset_edited_or_deleted_while_it_runs_changes_the_stage_at_once() {
+        use crate::show::{Curve, Point, Track};
+        let mut show = drawn();
+        let id = show.presets[0].id;
+        let mut e = Engine::new();
+        e.go(&show, 0.0);
+        assert_eq!(moving(&e, &show, 5.25, I1), 0.7);
+        // The top of the wave drawn half as high, and the curve a step.
+        show.custom_mut(id).unwrap().tracks.get_mut(&Track::Intensity).unwrap()[0] = Point::level(0.25, 0.5, Curve::Step);
+        assert_eq!((moving(&e, &show, 5.25, I1), moving(&e, &show, 5.5, I1), moving(&e, &show, 5.75, I1)), (0.6, 0.6, 0.3));
+        // A track with no points does nothing, and nor does a preset that is gone.
+        show.custom_mut(id).unwrap().tracks.get_mut(&Track::Intensity).unwrap().clear();
+        assert_eq!(moving(&e, &show, 5.25, I1), 0.5);
+        show.presets.clear();
+        show.stamp();
+        assert_eq!(moving(&e, &show, 5.25, I1), 0.5, "the cue still starts it, and it does nothing");
+        assert_eq!(show.missing_presets().len(), 1);
+        // Deleted from the show, the cues that started it no longer do,
+        // and it is off wherever it ran by hand.
+        let mut show = drawn();
+        let effect = show.cues[0].effects[0].effect.clone();
+        let mut e = Engine::new();
+        e.start_effect(Effect { channels: vec![11], ..effect }, 0.0);
+        e.go(&show, 0.0);
+        assert!(e.is_animated(&show, 5.0));
+        show.remove_preset(id);
+        e.forget_preset(id);
+        assert!(show.cues[0].effects.is_empty() && e.effects.is_empty() && !e.is_animated(&show, 5.0));
+        assert_eq!(moving(&e, &show, 5.25, I1), 0.5);
+    }
+
 }
 

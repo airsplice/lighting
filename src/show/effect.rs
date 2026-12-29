@@ -12,6 +12,10 @@
 //! through later cues as values do, a slot at a time: a fixture runs at
 //! most one effect on its intensity, one on its color and one on its
 //! position (`Drives`).
+//!
+//! Beside the built-in presets a show has the ones drawn in it
+//! (`custom`): an effect runs one by its id, on one of the things it has a
+//! track for.
 
 use std::collections::BTreeSet;
 
@@ -19,6 +23,7 @@ use airsplice_fixture::Attribute;
 use serde::{Deserialize, Serialize};
 use serde_norway::Mapping;
 
+use super::custom::{self, Custom, Track};
 use super::{Cue, Show, file};
 
 /// The fastest an effect runs, in cycles a second: the output is sent 40
@@ -65,9 +70,16 @@ pub enum Preset {
     PanSweep,
     /// A sine on tilt.
     TiltSweep,
+    /// One of the show's custom presets, by its id, and which of the
+    /// things it has tracks for this effect drives: an effect is on one
+    /// slot, so a preset with tracks for several runs as one effect on
+    /// each, started together.
+    #[serde(skip)]
+    Custom(u32, Drives),
 }
 
 impl Preset {
+    /// The built-in ones.
     pub const ALL: [Preset; 8] = [Preset::Pulse, Preset::Wave, Preset::Chase, Preset::Flicker, Preset::Rainbow, Preset::Circle, Preset::PanSweep, Preset::TiltSweep];
 
     pub fn label(self) -> &'static str {
@@ -80,6 +92,8 @@ impl Preset {
             Preset::Circle => "Circle",
             Preset::PanSweep => "Pan sweep",
             Preset::TiltSweep => "Tilt sweep",
+            // Its name is the show's to say (`Show::preset_label`).
+            Preset::Custom(..) => "Custom",
         }
     }
 
@@ -88,6 +102,7 @@ impl Preset {
             Preset::Pulse | Preset::Wave | Preset::Chase | Preset::Flicker => Drives::Intensity,
             Preset::Rainbow => Drives::Color,
             Preset::Circle | Preset::PanSweep | Preset::TiltSweep => Drives::Position,
+            Preset::Custom(_, drives) => drives,
         }
     }
 
@@ -102,6 +117,8 @@ impl Preset {
             Preset::Circle => (0.25, 0.1, 0.0),
             Preset::PanSweep => (0.25, 0.15, 0.0),
             Preset::TiltSweep => (0.25, 0.1, 0.0),
+            // A custom preset has its own (`Custom::rate` and the rest).
+            Preset::Custom(..) => (0.5, 1.0, 0.0),
         }
     }
 }
@@ -109,41 +126,123 @@ impl Preset {
 /// An effect. Two with the same data are the same effect: a cue that starts
 /// what is already running leaves it running, in step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Written", into = "Written")]
 pub struct Effect {
     pub preset: Preset,
     /// Cycles a second.
-    #[serde(default = "one", skip_serializing_if = "is_one", serialize_with = "file::numbers::number")]
     pub rate: f32,
     /// How far it swings from the fixture's own value, as a fraction of the
     /// parameter's range (for Rainbow, how much of the color is the
     /// rainbow's).
-    #[serde(default = "one", skip_serializing_if = "is_one", serialize_with = "file::numbers::number")]
     pub size: f32,
     /// How much of a cycle the fixtures are apart, from the first to the
     /// end of the list: 0 is all together, 1 one whole wave across them,
     /// more is more waves, and negative runs the other way.
-    #[serde(default, skip_serializing_if = "is_zero", serialize_with = "file::numbers::number")]
     pub spread: f32,
     /// Where in its cycle it starts, in cycles.
-    #[serde(default, skip_serializing_if = "is_zero", serialize_with = "file::numbers::number")]
     pub phase: f32,
     /// The fixtures it runs across, in order: a fixture's place in the list
     /// is its place in the spread.
     pub channels: Vec<u32>,
     /// Keys this version does not know, kept as they were.
-    #[serde(flatten)]
     pub other: Mapping,
 }
 
-fn one() -> f32 {
+/// An effect as a file has it. A built-in preset is written by its name;
+/// a custom one by its id, a number, which no name can be taken for, with
+/// what it drives beside it.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    preset: Named,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drives: Option<Drives>,
+    #[serde(default = "one", skip_serializing_if = "is_one", serialize_with = "file::numbers::number")]
+    rate: f32,
+    #[serde(default = "one", skip_serializing_if = "is_one", serialize_with = "file::numbers::number")]
+    size: f32,
+    #[serde(default, skip_serializing_if = "is_zero", serialize_with = "file::numbers::number")]
+    spread: f32,
+    #[serde(default, skip_serializing_if = "is_zero", serialize_with = "file::numbers::number")]
+    phase: f32,
+    channels: Vec<u32>,
+    #[serde(flatten)]
+    other: Mapping,
+}
+
+/// A preset as `preset:` names it: a built-in one's name, or a custom
+/// one's id.
+enum Named {
+    BuiltIn(Preset),
+    Custom(u32),
+}
+
+impl Serialize for Named {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Named::BuiltIn(preset) => preset.serialize(ser),
+            Named::Custom(id) => ser.serialize_u32(*id),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Named {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Named, D::Error> {
+        struct Either;
+        impl serde::de::Visitor<'_> for Either {
+            type Value = Named;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a built-in preset's name or a custom preset's id")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, id: u64) -> Result<Named, E> {
+                u32::try_from(id).map(Named::Custom).map_err(|_| E::custom(format!("{id} is not a custom preset's id")))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, id: i64) -> Result<Named, E> {
+                u32::try_from(id).map(Named::Custom).map_err(|_| E::custom(format!("{id} is not a custom preset's id")))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Named, E> {
+                Preset::deserialize(serde::de::value::StrDeserializer::new(name)).map(Named::BuiltIn)
+            }
+        }
+        de.deserialize_any(Either)
+    }
+}
+
+impl TryFrom<Written> for Effect {
+    type Error = String;
+
+    fn try_from(w: Written) -> Result<Effect, String> {
+        let preset = match (w.preset, w.drives) {
+            (Named::BuiltIn(preset), _) => preset,
+            (Named::Custom(id), Some(drives)) => Preset::Custom(id, drives),
+            (Named::Custom(id), None) => return Err(format!("an effect running custom preset {id} must say what it drives: intensity, color or position")),
+        };
+        Ok(Effect { preset, rate: w.rate, size: w.size, spread: w.spread, phase: w.phase, channels: w.channels, other: w.other })
+    }
+}
+
+impl From<Effect> for Written {
+    fn from(e: Effect) -> Written {
+        let (preset, drives) = match e.preset {
+            Preset::Custom(id, drives) => (Named::Custom(id), Some(drives)),
+            built_in => (Named::BuiltIn(built_in), None),
+        };
+        Written { preset, drives, rate: e.rate, size: e.size, spread: e.spread, phase: e.phase, channels: e.channels, other: e.other }
+    }
+}
+
+pub(super) fn one() -> f32 {
     1.0
 }
 
-fn is_one(v: &f32) -> bool {
+pub(super) fn is_one(v: &f32) -> bool {
     *v == 1.0
 }
 
-fn is_zero(v: &f32) -> bool {
+pub(super) fn is_zero(v: &f32) -> bool {
     *v == 0.0
 }
 
@@ -183,8 +282,16 @@ impl Effect {
     }
 
     /// What it does to the fixture at `place` in its list, `t` seconds
-    /// after it started.
+    /// after it started, when it runs a built-in preset: a custom one
+    /// needs the show's presets (`at_with`), and does nothing here.
     pub fn at(&self, place: usize, t: f64) -> Motion {
+        self.at_with(place, t, &[])
+    }
+
+    /// What it does to the fixture at `place` in its list, `t` seconds
+    /// after it started, with the show's custom `presets` as they are now.
+    /// One running a preset that is not among them does nothing.
+    pub fn at_with(&self, place: usize, t: f64, presets: &[Custom]) -> Motion {
         let x = self.turns(place, t);
         let angle = x.rem_euclid(1.0) * std::f64::consts::TAU;
         let (sine, cosine) = (angle.sin() as f32, angle.cos() as f32);
@@ -203,6 +310,10 @@ impl Effect {
             Preset::Circle => Motion::Position { pan: size * sine, tilt: size * cosine },
             Preset::PanSweep => Motion::Position { pan: size * sine, tilt: 0.0 },
             Preset::TiltSweep => Motion::Position { pan: 0.0, tilt: size * sine },
+            Preset::Custom(id, drives) => match presets.iter().find(|p| p.id == id) {
+                Some(preset) => preset.motion(drives, x.rem_euclid(1.0) as f32, size),
+                None => custom::nothing(drives),
+            },
         }
     }
 
@@ -401,6 +512,14 @@ impl Show {
             Preset::Circle => has(Attribute::Pan) && has(Attribute::Tilt),
             Preset::PanSweep => has(Attribute::Pan),
             Preset::TiltSweep => has(Attribute::Tilt),
+            Preset::Custom(id, drives) => self.custom(id).is_some_and(|p| {
+                let track = |t: Track| p.tracks.contains_key(&t);
+                match drives {
+                    Drives::Intensity => track(Track::Intensity) && has(Attribute::Intensity),
+                    Drives::Color => track(Track::Color) && [Attribute::Red, Attribute::Green, Attribute::Blue, Attribute::Cyan, Attribute::Magenta, Attribute::Yellow].into_iter().any(has),
+                    Drives::Position => (track(Track::Pan) && has(Attribute::Pan)) || (track(Track::Tilt) && has(Attribute::Tilt)),
+                }
+            }),
         }
     }
 }

@@ -10,12 +10,14 @@
 //! | `param` | a fixture's parameters (its type's controls), and how values are typed and shown |
 //! | `library` | the fixture library: the console's own types, the Open Fixture Library, and types made or imported here |
 //! | `effect` | effects: a waveform run on some fixtures' intensity, color or position, and how cues start and stop them |
+//! | `custom` | custom presets: effects drawn as points on tracks, kept in the show by name |
 //! | `cue_number` | cue numbers (1, 2.5) and how they sort and print |
 //! | `file` | reading and writing shows in `.airsplice` files |
 //! | `demo` | the demo show |
 
 mod check;
 mod cue_number;
+pub mod custom;
 mod demo;
 pub mod effect;
 mod file;
@@ -32,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_norway::Mapping;
 
 pub use cue_number::CueNumber;
+pub use custom::{Curve, Custom, Point, Track};
 pub use effect::{Drives, Effect, Preset, Slot, Started};
 pub use file::{EXTENSION, LOCK_TIMEOUT, SECTION, SECTION_VERSION};
 pub use param::{Info, Param, Range, is_emitter};
@@ -265,6 +268,10 @@ pub struct Show {
     /// was made with.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<FixtureType>,
+    /// The custom presets: effects drawn in this show, which its effects
+    /// run by id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<Custom>,
     /// Keys this version does not know, kept as they were.
     #[serde(flatten)]
     pub other: Mapping,

@@ -22,10 +22,11 @@
 //! | `hue` | the Philips Hue bridges paired and their lights |
 //! | `selection` | how a click changes which channels are selected; the color mode |
 //! | `type_editor` | the fixture type being made or changed, and every edit to it |
+//! | `timeline` | the custom preset open in the timeline, the point selected, the drag and the preview |
 //!
 //! The rest are `impl Console` by area, each acting across the show, the
 //! engine and the models: `playback`, `blind`, `programmer`, `drag`, `cues`,
-//! `typing`, `patch`, `hue` and `files`. The tests that drive the whole window are
+//! `typing`, `patch`, `hue`, `files` and `timeline`. The tests that drive the whole window are
 //! in `tests/`, by the same areas.
 
 mod blind;
@@ -43,6 +44,7 @@ mod remote;
 mod selection;
 mod settings;
 mod stage;
+mod timeline;
 mod type_editor;
 mod typing;
 
@@ -61,6 +63,7 @@ pub use pointer::{Drag, PadGrab, Pointer};
 pub use selection::ColorMode;
 pub use settings::SettingsTab;
 pub use stage::Remembered;
+pub use timeline::{Clock, Grab, Timeline};
 
 use super::color;
 use super::widgets::BoundsCell;
@@ -170,6 +173,8 @@ pub struct Console {
     pub(super) saves: files::Saves,
     /// The Live view's grid of tiles: where it is scrolled and how wide it was.
     pub(super) live: LiveGrid,
+    /// The timeline, where a custom preset is drawn.
+    pub(super) timeline: Timeline,
     /// Playback was moving at the last tick, so the view is redrawn.
     was_busy: bool,
     /// Ticks since the view was redrawn for an effect alone.
@@ -252,6 +257,7 @@ impl Console {
             remote,
             saves: files::Saves::default(),
             live: LiveGrid::default(),
+            timeline: Timeline::default(),
             was_busy: false,
             effect_ticks: 0,
             dmx_error: None,
@@ -282,6 +288,14 @@ impl Console {
     /// Put a show in place, with nothing active and nothing set.
     fn load_show(&mut self, show: Show, cx: &mut App) {
         self.desk.as_mut(cx).load_show(show);
+        // The engine is new, so nothing of a preview is left to take off.
+        self.timeline = Timeline { height: self.timeline.height, ..Timeline::default() };
+        // A cue that starts a preset the show does not have does nothing: said.
+        let missing = self.desk.read(cx).show.missing_presets();
+        if let Some(first) = missing.first() {
+            let more = if missing.len() > 1 { format!(" (and {} more like it)", missing.len() - 1) } else { String::new() };
+            self.desk.as_mut(cx).set_notice(format!("In {first}{more}"), true);
+        }
         self.editing = None;
         self.editor = None;
         self.menu = None;
@@ -315,7 +329,7 @@ impl Console {
             }
             (busy, d.animating())
         });
-        let busy = busy || self.pointer.drag.is_some();
+        let busy = busy || self.pointer.drag.is_some() || self.timeline.grab.is_some();
         // An effect alone moves the levels shown for as long as it runs,
         // which may be all night: the window follows it at a third of the
         // output's rate, which reads as moving and leaves the rest of the

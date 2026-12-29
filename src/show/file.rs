@@ -51,6 +51,27 @@ pub(super) mod numbers {
         if v.fract() == 0.0 && v.abs() < 1e15 { ser.serialize_i64(v as i64) } else { ser.serialize_f64(v) }
     }
 
+    pub fn some_number<S: Serializer>(v: &Option<f32>, ser: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(v) => number(v, ser),
+            None => ser.serialize_none(),
+        }
+    }
+
+    /// A color's red, green and blue, each as `number` writes it.
+    pub fn some_numbers<S: Serializer>(v: &Option<[f32; 3]>, ser: S) -> Result<S::Ok, S::Error> {
+        struct Number(f32);
+        impl serde::Serialize for Number {
+            fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+                number(&self.0, ser)
+            }
+        }
+        match v {
+            Some(v) => ser.collect_seq(v.iter().map(|v| Number(*v))),
+            None => ser.serialize_none(),
+        }
+    }
+
     struct Levels<'a>(&'a std::collections::BTreeMap<Param, f32>);
 
     impl serde::Serialize for Levels<'_> {
@@ -117,7 +138,7 @@ impl serde::Serialize for Section<'_> {
     fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
         use serde::ser::{Error, SerializeMap};
         let show = self.0;
-        let rest = Show { output: show.output.clone(), patch: show.patch.clone(), cues: Vec::new(), types: show.types.clone(), other: show.other.clone(), revision: show.revision };
+        let rest = Show { output: show.output.clone(), patch: show.patch.clone(), cues: Vec::new(), types: show.types.clone(), presets: show.presets.clone(), other: show.other.clone(), revision: show.revision };
         let serde_norway::Value::Mapping(rest) = to_plain(&rest).map_err(S::Error::custom)? else { return Err(S::Error::custom("the show is not a mapping")) };
         let mut map = ser.serialize_map(None)?;
         map.serialize_entry("version", &SECTION_VERSION)?;
@@ -340,6 +361,50 @@ mod tests {
         std::fs::write(&path, "version: 1\nlighting:\n  cues:\n  - number: 1\n    effects:\n    - preset: chase\n      rate: 500\n      size: -2\n      channels: [1, 1]\n").unwrap();
         let chase = Show::load(&path).unwrap().cues[0].effects[0].effect.clone();
         assert_eq!((chase.rate, chase.size, chase.channels), (effect::MAX_RATE, 0.0, vec![1]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn custom_presets_are_kept_in_the_show_and_cues_run_them_by_id() {
+        let dir = std::env::temp_dir().join(format!("airsplice-lighting-presets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("show.airsplice");
+        // As a person would write them, with keys from a later version.
+        std::fs::write(
+            &path,
+            "version: 1\nlighting:\n  cues:\n  - number: 1\n    effects:\n    - preset: 3\n      drives: position\n      rate: 0.25\n      channels: [4, 5]\n  presets:\n  - id: 3\n    name: Sway\n    rate: 0.25\n    size: 0.2\n    zoom:\n    - at: 0\n    pan:\n    - at: 0.25\n      value: 1\n    - at: 0.75\n      value: -0.5\n      curve: linear\n      ease: 2\n    color:\n    - at: 0\n      color: [1, 0.5, 0]\n      curve: step\n    tilt: []\n",
+        )
+        .unwrap();
+        let show = Show::load(&path).unwrap();
+        let sway = &show.presets[0];
+        assert_eq!((sway.id, sway.name.as_str(), sway.rate, sway.size, sway.spread), (3, "Sway", 0.25, 0.2, 0.0));
+        assert_eq!(sway.tracks.keys().copied().collect::<Vec<_>>(), [Track::Color, Track::Pan, Track::Tilt]);
+        let pan = &sway.tracks[&Track::Pan];
+        assert_eq!((pan[0].at, pan[0].value, pan[0].curve), (0.25, custom::Value::Level(1.0), Curve::Smooth));
+        assert_eq!((pan[1].at, pan[1].value, pan[1].curve), (0.75, custom::Value::Level(-0.5), Curve::Linear));
+        assert_eq!(sway.tracks[&Track::Color][0].value, custom::Value::Color([1.0, 0.5, 0.0]));
+        assert_eq!(show.cues[0].effects[0].effect.preset, Preset::Custom(3, Drives::Position));
+        show.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("    - preset: 3\n      drives: position\n      rate: 0.25\n      channels:\n      - 4\n      - 5\n"), "by id, a number, with what it drives:\n{text}");
+        assert!(
+            text.contains("  presets:\n  - id: 3\n    name: Sway\n    rate: 0.25\n    size: 0.2\n    color:\n    - at: 0\n      color:\n      - 1\n      - 0.5\n      - 0\n      curve: step\n    pan:\n    - at: 0.25\n      value: 1\n    - at: 0.75\n      value: -0.5\n      curve: linear\n      ease: 2\n    tilt: []\n    zoom:\n    - at: 0\n"),
+            "numbers as typed, defaults left out, and keys it does not know kept:\n{text}"
+        );
+        assert_eq!(Show::load(&path).unwrap(), show);
+        // A show with none is written as it was before there were any.
+        Show::demo().save(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("presets"));
+        // Numbers no preset can have are put right when read, a custom
+        // preset's effect says what it drives, and a cue that starts one
+        // the show does not have is left to do nothing.
+        std::fs::write(&path, "version: 1\nlighting:\n  cues:\n  - number: 1\n    effects:\n    - preset: 8\n      drives: intensity\n      channels: [1]\n  presets:\n  - id: 3\n    name: Sway\n    rate: 500\n    intensity:\n    - at: 7\n      value: -30\n    - at: 0.5\n      value: 0.5\n    - at: 0.2\n      color: [1, 1, 1]\n").unwrap();
+        let show = Show::load(&path).unwrap();
+        assert_eq!(show.presets[0].rate, effect::MAX_RATE);
+        assert_eq!(show.presets[0].tracks[&Track::Intensity], [Point::level(0.5, 0.5, Curve::Smooth), Point::level(1.0, -1.0, Curve::Smooth)]);
+        assert_eq!((show.cues[0].effects.len(), show.missing_presets().len()), (1, 1));
+        std::fs::write(&path, "version: 1\nlighting:\n  cues:\n  - number: 1\n    effects:\n    - preset: 3\n      channels: [1]\n").unwrap();
+        assert!(format!("{:#}", Show::load(&path).unwrap_err()).contains("must say what it drives"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

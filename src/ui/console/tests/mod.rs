@@ -12,6 +12,7 @@ mod patch;
 mod playback;
 mod programmer;
 mod remote;
+mod timeline;
 
 pub(super) use gpui::{Modifiers, VisualTestContext, px};
 

@@ -67,6 +67,17 @@ pub enum Field {
     EffectRate(Drives),
     EffectSize(Drives),
     EffectSpread(Drives),
+    /// The custom preset open in the timeline: its name, and the rate,
+    /// size and spread it starts with.
+    PresetName,
+    PresetRate,
+    PresetSize,
+    PresetSpread,
+    /// The point selected in the timeline: where in the cycle it is, and
+    /// its value or its color.
+    PointAt,
+    PointValue,
+    PointColor,
     /// The selected channels' color as hex, hue, saturation, brightness.
     Hex,
     Hue,
@@ -82,6 +93,11 @@ impl Field {
     /// Says where something is on this computer's network, not in the show.
     pub fn is_local(self) -> bool {
         matches!(self, Field::HueHost | Field::RemotePort)
+    }
+
+    /// A number of the preset or the point in the timeline.
+    pub fn is_timeline_number(self) -> bool {
+        matches!(self, Field::PresetRate | Field::PresetSize | Field::PresetSpread | Field::PointAt | Field::PointValue | Field::PointColor)
     }
 
     /// Sets the programmer, not the show.
@@ -116,9 +132,10 @@ pub enum Typed {
 
 impl Editing {
     /// Start typing in `field`, which holds `text`. A programmer value
-    /// starts selected, so typing replaces it.
+    /// starts selected, so typing replaces it, and so does a number in
+    /// the timeline.
     pub fn new(field: Field, text: String) -> Self {
-        Editing { field, text, fresh: field.is_programmer() }
+        Editing { field, text, fresh: field.is_programmer() || field.is_timeline_number() }
     }
 
     /// Start typing with `text` already typed, not selected.

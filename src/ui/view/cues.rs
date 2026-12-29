@@ -5,8 +5,8 @@ use crate::show::{Cue, CueNumber};
 
 /// What a cue does to effects, in words: "Starts Wave on 1 thru 6. Stops
 /// effects on 11." None when it does nothing to them.
-fn effects_said(cue: &Cue) -> Option<String> {
-    let starts: Vec<String> = cue.effects.iter().map(|s| format!("{} on {}", s.effect.preset.label(), channel_list(s.on()))).collect();
+fn effects_said(cue: &Cue, show: &crate::show::Show) -> Option<String> {
+    let starts: Vec<String> = cue.effects.iter().map(|s| format!("{} on {}", show.preset_label(s.effect.preset), channel_list(s.on()))).collect();
     let stops: std::collections::BTreeSet<u32> = cue.release.values().flatten().copied().collect();
     let mut said = Vec::new();
     if !starts.is_empty() {
@@ -184,7 +184,7 @@ impl Console {
                 )
                 .child(row("OSC", Field::CueOsc, "/airsplice/clip/2", cx))
                 .child(row("MSC", Field::CueMsc, "GO 2", cx))
-                .children(effects_said(cue).map(|said| div().debug_selector(|| "cue effects".into()).text_xs().text_color(Theme::text_muted()).child(said)))
+                .children(effects_said(cue, &desk.show).map(|said| div().debug_selector(|| "cue effects".into()).text_xs().text_color(Theme::text_muted()).child(said)))
                 .child(div().text_xs().text_color(Theme::text_placeholder()).child("Fade and follow in seconds. Follow starts the next cue that long after this one."))
                 .into_any_element(),
         )

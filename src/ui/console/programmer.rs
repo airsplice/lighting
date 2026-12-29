@@ -108,7 +108,7 @@ impl Console {
 
     /// After effects were set: the show is kept if that went into the cue
     /// edited blind (`stored`), and the output has them.
-    fn effects_set(&mut self, stored: bool, cx: &mut App) {
+    pub(super) fn effects_set(&mut self, stored: bool, cx: &mut App) {
         if stored {
             self.doc.edited();
             self.doc.keep(&self.desk.read(cx).show);
