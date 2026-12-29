@@ -285,14 +285,37 @@ impl Started {
     }
 
     fn starts(&self, (channel, drives): Slot) -> bool {
-        self.effect.drives() == drives && self.on().any(|c| c == channel)
+        self.effect.drives() == drives && (self.only.is_empty() || self.only.contains(&channel)) && self.effect.channels.contains(&channel)
     }
 
     /// Stop starting it on `channel`. Whether it still starts on any.
     fn without(&mut self, channel: u32) -> bool {
         // No list is every fixture, so the list is written out first.
-        self.only = self.on().filter(|c| *c != channel).collect();
+        if self.only.is_empty() {
+            self.only = self.effect.channels.clone();
+        }
+        self.only.retain(|c| *c != channel);
         !self.only.is_empty()
+    }
+
+    /// Its numbers and lists as a show may hold them (`Effect::check`),
+    /// with the fixtures it starts on each one of the effect's, once: the
+    /// rest of the code counts on that. Whether anything was put right;
+    /// none when its list names no fixture of the effect's, so it starts
+    /// nothing and is to be dropped.
+    pub fn check(&mut self) -> Option<bool> {
+        let put_right = self.effect.check();
+        let before = self.only.len();
+        let mut seen = BTreeSet::new();
+        self.only.retain(|c| self.effect.channels.contains(c) && seen.insert(*c));
+        if before > 0 && self.only.is_empty() {
+            return None;
+        }
+        // Every one of them is no list.
+        if self.only.len() == self.effect.channels.len() {
+            self.only.clear();
+        }
+        Some(put_right || self.only.len() != before)
     }
 }
 
@@ -324,8 +347,9 @@ impl Cue {
         match self.effects.iter_mut().find(|s| s.effect == *effect) {
             Some(s) => {
                 s.only.push(slot.0);
-                // All of them: no list.
-                if s.effect.channels.iter().all(|c| s.only.contains(c)) {
+                // All of them: no list. (The list holds each fixture once,
+                // so as many as the effect has is all of them.)
+                if s.only.len() == s.effect.channels.len() {
                     s.only.clear();
                 }
             }
@@ -478,6 +502,12 @@ mod tests {
         assert!(e.check());
         assert_eq!((e.rate, e.size, e.spread, e.phase, e.channels.clone()), (1.0, 1.0, 0.0, 0.75, vec![1, 2]));
         assert!(!e.check(), "nothing more to put right");
+        // What a cue starts it on: each of the effect's fixtures once.
+        let mut started = Started { effect: e.clone(), only: vec![2, 9, 2] };
+        assert_eq!((started.check(), started.only.clone()), (Some(true), vec![2]));
+        let mut all = Started { effect: e.clone(), only: vec![2, 1] };
+        assert_eq!((all.check(), all.only.clone()), (Some(true), vec![]), "all of them is no list");
+        assert_eq!(Started { effect: e.clone(), only: vec![9] }.check(), None, "on none of its fixtures: nothing to start");
         // No fixtures, and a rate of nothing: neither divides by zero.
         let empty = Effect { rate: 0.0, ..Effect::new(Preset::Chase, vec![]) };
         assert_eq!(empty.at(0, 5.0), Motion::Level(1.0));

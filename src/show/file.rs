@@ -316,7 +316,7 @@ mod tests {
         // As a person would write them, with a key from a later version.
         std::fs::write(
             &path,
-            "version: 1\nlighting:\n  cues:\n  - number: 1\n    effects:\n    - preset: wave\n      rate: 0.5\n      size: 0.3\n      spread: 1\n      channels: [1, 2, 3]\n      curve: soft\n    - preset: pan_sweep\n      channels: [4]\n      only: [4]\n  - number: 2\n    release:\n      intensity: [2, 3]\n",
+            "version: 1\nlighting:\n  cues:\n  - number: 1\n    effects:\n    - preset: wave\n      rate: 0.5\n      size: 0.3\n      spread: 1\n      channels: [1, 2, 3]\n      curve: soft\n    - preset: pan_sweep\n      channels: [4, 5]\n      only: [4]\n  - number: 2\n    release:\n      intensity: [2, 3]\n",
         )
         .unwrap();
         let show = Show::load(&path).unwrap();
@@ -329,7 +329,7 @@ mod tests {
         show.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("    effects:\n    - preset: wave\n      rate: 0.5\n      size: 0.3\n      spread: 1\n      channels:\n      - 1\n      - 2\n      - 3\n      curve: soft\n"), "numbers as typed, and the key it does not know kept:\n{text}");
-        assert!(text.contains("    - preset: pan_sweep\n      channels:\n      - 4\n      only:\n      - 4\n"), "defaults are left out:\n{text}");
+        assert!(text.contains("    - preset: pan_sweep\n      channels:\n      - 4\n      - 5\n      only:\n      - 4\n"), "defaults are left out:\n{text}");
         assert!(text.contains("    release:\n      intensity:\n      - 2\n      - 3\n"), "{text}");
         assert_eq!(Show::load(&path).unwrap(), show);
         // A show with no effects is written as it was before there were any.

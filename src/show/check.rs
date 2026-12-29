@@ -79,11 +79,11 @@ impl Show {
                 }
             }
             let mut put_right = false;
-            for started in &mut cue.effects {
-                put_right |= started.effect.check();
-            }
+            let before = cue.effects.len();
+            cue.effects.retain_mut(|started| started.check().inspect(|fixed| put_right |= fixed).is_some());
+            put_right |= cue.effects.len() != before;
             if put_right {
-                fixed.push(format!("cue {}: an effect's numbers were out of range: put in range", cue.number));
+                fixed.push(format!("cue {}: an effect had numbers or channels no effect can have: put right", cue.number));
             }
         }
         self.stamp();

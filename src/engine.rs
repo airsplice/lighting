@@ -149,18 +149,29 @@ pub fn write_effects(show: &mut Show, at: usize, changes: &Hand) {
     }
 }
 
-/// The effects by hand as cues and the kept stage hold them: each effect
-/// with the fixtures it runs on, and the slots stopped.
+/// The effects by hand as the kept stage holds them: each effect with the
+/// fixtures it runs on, and the slots stopped.
 fn listed(hand: &Hand) -> (Vec<Started>, Vec<Slot>) {
-    let mut cue = Cue::default();
+    let mut effects: Vec<(u64, Started)> = Vec::new();
     let mut stops = Vec::new();
     for (slot, to) in hand {
-        match to {
-            Some(run) => cue.set_effect(*slot, Some(&run.effect)),
-            None => stops.push(*slot),
+        let Some(run) = to else {
+            stops.push(*slot);
+            continue;
+        };
+        match effects.iter_mut().find(|(id, _)| *id == run.id) {
+            Some((_, started)) => started.only.push(slot.0),
+            None => effects.push((run.id, Started { effect: (*run.effect).clone(), only: vec![slot.0] })),
         }
     }
-    (cue.effects, stops)
+    let effects = effects.into_iter().map(|(_, mut started)| {
+        // On every one of its fixtures: no list.
+        if started.only.len() == started.effect.channels.len() {
+            started.only.clear();
+        }
+        started
+    });
+    (effects.collect(), stops)
 }
 
 /// The look with cues up to `active` played (none: nothing set).
@@ -449,7 +460,9 @@ impl Engine {
         let look = |list: Vec<(u32, Param, f32)>| -> Look { list.into_iter().map(|(channel, param, v)| ((channel, param), v.clamp(0.0, 1.0))).filter(|(key, _)| home.contains_key(key)).collect() };
         let mut effects = Hand::new();
         for mut started in stage.effects {
-            started.effect.check();
+            if started.check().is_none() {
+                continue;
+            }
             let effect = Arc::new(started.effect);
             for (channel, run) in runs(&effect).filter(|(c, _)| (started.only.is_empty() || started.only.contains(c)) && show.can_run(*c, effect.preset)) {
                 effects.insert((channel, effect.drives()), Some(run));
@@ -761,12 +774,12 @@ impl Engine {
         let to = Arc::new(to);
         let cycles = was.effect.rate as f64 * (now - self.started_at(was.id));
         let start = if to.rate > 0.0 { now - cycles / to.rate as f64 } else { now };
-        for (channel, run) in runs(&to) {
-            if slots.contains(&(channel, to.drives())) {
+        for (channel, run) in runs(&to).filter(|(channel, _)| slots.contains(&(*channel, to.drives()))) {
+            if self.started_at(run.id) != start || !self.started.iter().any(|(i, _)| *i == run.id) {
                 self.started.retain(|(i, _)| *i != run.id);
                 self.started.push((run.id, start));
-                self.effects.insert((channel, to.drives()), Some(run));
             }
+            self.effects.insert((channel, to.drives()), Some(run));
         }
     }
 
