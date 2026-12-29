@@ -166,3 +166,37 @@ fn a_recorded_effect_is_the_cues_and_plays_with_it(cx: &mut gpui::TestAppContext
     assert!(one != two && one[0] != one[1], "{one:?} then {two:?}");
     assert!(marked(&view, cx, 2));
 }
+
+#[gpui::test]
+fn the_window_follows_a_running_effect_at_a_third_of_the_output_rate(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    click(cx, "tile 1", Modifiers::none());
+    let redraws = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = redraws.clone();
+    cx.update(|_, cx| cx.observe(&view, move |_, _| counted.set(counted.get() + 1)).detach());
+    // Nine ticks, a 40th of a second apart; how often the window was told to redraw.
+    let ticks = |cx: &mut VisualTestContext, from: f64| {
+        redraws.set(0);
+        for i in 1..=9 {
+            // The time is set without saying the desk changed, which would
+            // be a redraw of the test's own making.
+            view.update(cx, |c, cx| {
+                c.desk.update(cx, |d, _| d.fake_now = Some(from + i as f64 * 0.025));
+                c.tick(cx);
+            });
+            cx.run_until_parked();
+        }
+        redraws.get()
+    };
+    // The first tick after anything settles it.
+    ticks(cx, 0.0);
+    assert_eq!(ticks(cx, 0.5), 0, "nothing moving: the window is left alone");
+    click(cx, "effect Pulse", Modifiers::none());
+    ticks(cx, 1.0);
+    assert_eq!(ticks(cx, 2.0), 3, "an effect alone: every third tick");
+    // The output has every one of them all the same.
+    cx.simulate_keystrokes("5 0 enter");
+    let levels: Vec<u8> = (1..=9).map(|i| fronts(&view, cx, 4.6 + i as f64 * 0.025)[0]).collect();
+    assert!(levels.windows(2).all(|w| w[0] != w[1]), "{levels:?}");
+}

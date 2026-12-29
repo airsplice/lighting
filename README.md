@@ -91,6 +91,9 @@ Values are colored by where they come from:
 | Green | Lowered by the active cue |
 | Purple | Carried on from an earlier cue |
 
+A tile marked **FX** has an effect running on it: red when it was started
+by hand, blue when it is a cue's.
+
 **Cues.** **Record** stores what you set by hand as a new cue after the
 cue open in the cue editor on the left, or else after the active cue, or at
 the end. **Update** adds it to an existing cue: the one open on the left, or
@@ -138,12 +141,61 @@ rest as strings (in double quotes when they contain spaces). MSC commands:
 GO, STOP, RESUME, LOAD and GO_OFF take an optional cue number and cue list;
 ALL_OFF and RESET take none; FIRE takes a macro number.
 
+**Effects.** An effect moves a look by itself: a waveform run on the
+intensity, the color or the pan and tilt of some fixtures, around the
+values they have. Intensity at 50% with a Pulse of size 20% goes from 30%
+to 70% and back, and never past 0% or 100%. With channels selected, the
+programmer's **Effects** section offers the presets those fixtures can run:
+
+| Preset | Does | On fixtures with |
+|--------|------|------------------|
+| Pulse | Intensity up and down smoothly, every fixture together | intensity |
+| Wave | The same, each fixture a little behind the one before: one wave across them | intensity |
+| Chase | One fixture up at a time, the rest down, stepping along them | intensity |
+| Flicker | Intensity wandering at random, smoothly, each fixture its own way | intensity |
+| Rainbow | The color going round the color wheel, one rainbow across the fixtures | color mixing (red, green and blue, with or without white, or cyan, magenta and yellow) |
+| Circle | Pan and tilt going round where the head points | pan and tilt |
+| Pan sweep, Tilt sweep | Pan, or tilt, from side to side | pan, or tilt |
+
+Click a preset to start it on the selected fixtures that can run it, in
+channel order; a fixture without the parameter is left out. It runs at
+once, with no cue: this is how to busk. Click it again, or **Stop**, to stop
+it. Wheels, macros and a fixture's own strobe and effect channels have no
+effects run on them. A fixture runs one effect on its intensity, one on its
+color and one on its position at a time; starting another takes the place
+of the one before.
+
+Each running effect has three values, clicked and typed like any other:
+
+| Value | Means |
+|-------|-------|
+| Rate | Cycles a second, 0 to 10: `0.5` is one cycle every two seconds. Type the seconds a cycle takes with an `s`: `4s` |
+| Size | How far it swings either side of the fixture's own value, as a percentage of the whole range. For Rainbow, how much of the color is the rainbow's: at 50% it is half way from the fixture's own color |
+| Spread | How much of a cycle the fixtures are apart, from the first to the end of the line: `0` is all together, `1` one whole wave across them, `2` two waves, and a negative number runs the other way. A Chase with a spread of 1 has one fixture up at a time |
+
+Changing a value changes the effect on every fixture running it, and the
+effect carries on from where it is in its cycle.
+
+An effect started by hand is a programmer value like a level: it shows in
+red, **Clear** clears it, and **Record** and **Update** store it in a cue.
+Stopping a cue's effect by hand is one too, and is recorded as the cue
+stopping it. In a cue, an effect starts when the cue goes, grows to its
+size over the cue's fade, and tracks: it runs on, in step, through later
+cues until one starts another effect on the same fixtures or stops it,
+and then it goes out over that cue's fade. BACK brings back whatever the
+cue before had running, and Release fades effects out with everything
+else. Recording, updating and deleting are cue only for effects as for
+values: a later cue that relied on an effect carrying through is given it.
+The cue editor says what a cue starts and stops, and effects can be set
+blind. The grand master and Blackout apply to an effect on intensity as
+to any intensity.
+
 **Playback.** GO fades from whatever is on stage (even mid-fade) to the next
 cue. BACK returns to the cue before in one second, sending no triggers.
 Release fades the cue list out. The master scales every intensity, and
 Blackout takes them to zero. Position and color hold. Clip and Control, color
-and gobo wheels, macros and effects snap to their new values at the start of
-a fade, as desks do.
+and gobo wheels, macros and a fixture's own effect channels snap to their new
+values at the start of a fade, as desks do.
 
 ## Keys
 
@@ -258,6 +310,13 @@ Each bridge is connected to in one of two ways, chosen in Settings:
   before this version gave no key for streaming: forget it and pair it
   again.
 
+[Effects](#how-it-works) on Hue lights look coarser the Standard way: a
+bridge still passes on about ten changes a second however fast the levels
+move, so each light is sent where the effect has got to when its turn
+comes, and a quick chase across many lights skips steps. Slow effects on a
+few lights read well. In an entertainment area effects run as they do on
+DMX.
+
 The keys a bridge gives, and how it is connected to, are kept in the configuration folder (`hue.json`),
 readable by you alone, and never in a show. If the bridge's address changes,
 pair it again at the new one: shows know it by its ID.
@@ -313,6 +372,10 @@ The format is described in [docs/file-format.md](docs/file-format.md).
 ## Known limitations
 
 - One cue list, with one fade time per cue (no split up and down times).
+- Effects are the presets with a rate, a size and a spread: no timeline
+  and no shapes of your own yet. They run across the selection in channel
+  order, and remote control does not start or stop them except through the
+  cues they are in.
 - No undo.
 - MIDI Show Control out is macOS only for now. MIDI fixtures work on macOS,
   Linux (ALSA) and Windows.

@@ -42,7 +42,7 @@ Rules that hold the layers apart:
 
 | Thread | Runs |
 |---|---|
-| UI (GPUI's main thread) | the window, and a 25 ms ticker that takes in what playback did by itself (so the window redraws), hands it the engine and the show as they are, and keeps the stage for the next launch. Nothing on the wire waits for it |
+| UI (GPUI's main thread) | the window, and a 25 ms ticker that takes in what playback did by itself (so the window redraws), hands it the engine and the show as they are, and keeps the stage for the next launch. While an effect runs with nothing else moving, the window is redrawn at every third tick, so the levels shown move without the window being drawn 40 times a second all night. Nothing on the wire waits for it |
 | `dmx-out` | 40 times a second: steps playback (`Playback::step`: finishes fades, starts the follow that is due, carries out at most 32 of the remote's commands, renders the levels at that moment), then sends the levels over Art-Net or sACN, as desks do, so receivers never time out; refreshes the network interface list every 2 s |
 | `dmx-beside` | sends what the DMX thread must not wait for: OSC and MIDI fixtures' values that changed (the newest only) and Hue lights' states |
 | `dmx-cues` | sends cues' OSC and MSC, in order, as they go (GO from the window, a follow, a remote's GO); apart from `dmx-beside`, so a cue's host name being looked up never holds fixtures' values back |
@@ -103,6 +103,7 @@ since UDP loses datagrams. OSC host names are looked up once and kept for a minu
 |---|---|
 | `mod.rs` | `Show`: the patch, the cues, the fixture types the patch uses and the output settings; patching, and each fixture's parameters |
 | `param` | `Param`: a control's name, copied freely; `Info`: how a control's values are typed, shown, faded and homed |
+| `effect` | `Effect`: a preset with its rate, size, spread, phase and fixtures in order, and `Effect::at`, what it does to the fixture at a place in that list a time after it started; how a cue starts and stops effects (`Cue::effects`, `Cue::release`) |
 | `library` | the console's own types (and the kinds of version 1 shows), and `Library`: searching them with the Open Fixture Library and the types made or imported here |
 | `cue_number` | `CueNumber`: 1, 2.5, 10.25, kept in thousandths so it sorts exactly |
 | `file` | reading and writing the `lighting` section of an `.airsplice` file, keeping the other tools' sections |
@@ -117,6 +118,26 @@ held look (after the active cue is deleted), the grand master and
 blackout. Record and Update never end a fade that is running or a held look: they leave the stage as it is (Record while a held look is on stage puts the look into the new cue). Renumbering a cue across the active one holds the stage's look. Recording, updating and deleting are cue only: `write` gives the
 next cue any value it relied on carrying through, so later cues keep their
 looks.
+
+Effects are plain data in the show (`show::effect`) and the engine keeps
+nothing for them from one moment to the next. `Engine::look` is the stage
+without them: what they swing around, and what the programmer's values are
+read from. `Engine::animated` puts them on it, and is what is rendered and
+what the channel tiles show. Which effects are on stage is worked out as
+values are: `tracked_effects` plays the cues' starts and stops up to the
+active cue (kept with its look), a fade keeps the effects that were on
+stage when it began with how much of its size each had, and from the two
+`playback_effects` gives each effect its share of its size at a time: one
+the cue starts grows with the fade, one it stops or replaces shrinks, one
+that runs through it is left alone. Effects set by hand (`Engine::effects`:
+one started, or playback's stopped, by slot) go over playback's at full
+size. The only thing remembered is when each effect started
+(`Engine::started`, by an id made from the effect's data), set when a cue
+goes or an effect is started by hand, so the same effect in a later cue
+runs on in step and a copy of the engine on the DMX thread gives the same
+levels at the same time. `write_effects` is `write` for effects: cue only.
+A timeline would be another way to make the same data, with each
+fixture's place and the effect's phase set by where it is drawn.
 
 ## Output (`src/output/`)
 
@@ -141,6 +162,7 @@ no GPUI in it, and does what the operator does to those:
 | Module | Does |
 |---|---|
 | `mod.rs` | GO, GO to a cue, BACK, Release, `playing` (the hold that keeps playback from starting anything by itself across a change), the tick's side of playback, Record, Update, Clear, blackout and the master, deleting and renumbering cues, blind, the look and value sources shown |
+| `effects` | which presets the selected channels can run, and starting, adjusting and stopping effects by hand or in the cue edited blind |
 | `programmer` | which controls a value reaches on the selected channels (shared parameters such as Intensity stand for every control doing that), setting values by hand or into the cue edited blind, the colors shown |
 | `patch` | adding and removing fixtures, where the output goes, and `retype`: a changed fixture type put in place of the patched one, its fixtures, cue values and programmer values following renamed modes and controls |
 
@@ -233,7 +255,7 @@ saturation and brightness; hex; RGB to RGBW) is this app's own.
 | Where | What |
 |---|---|
 | beside the code, `#[cfg(test)] mod tests` | the show, the engine, packets, the models (the console's among them: the type editor, the add form, Hue pairing, the remote listener) |
-| `src/desk/` | GO, fades, follows, cues' OSC and MSC, the master and blackout, Record, blind, the programmer's colors and retyping a patched fixture, driven on a desk with a manual output at chosen times and checked on the show and on the Art-Net, sACN, OSC and MIDI Show Control bytes it would send |
+| `src/desk/` | GO, fades, follows, cues' OSC and MSC, the master and blackout, Record, blind, effects by hand and blind, the programmer's colors and retyping a patched fixture, driven on a desk with a manual output at chosen times and checked on the show and on the Art-Net, sACN, OSC and MIDI Show Control bytes it would send |
 | `src/remote.rs` | OSC addresses and their commands, malformed packets, and the listener on a port of its own |
 | airsplice-common's `crates/remote/`, `crates/midi/` | OSC and MSC written and read; MIDI outputs |
 | `src/ui/console/tests/` | the whole window on GPUI's test platform, driven by clicks, keys and drags, by area, on a manual output: DMX levels are read from the Art-Net packets it would send |

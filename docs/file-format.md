@@ -119,12 +119,43 @@ when that name is taken) and the console starts empty, saying so.
 | `fade` | seconds to fade into the cue |
 | `follow` | seconds after the cue starts that the next goes by itself; optional |
 | `moves` | by channel, the values the cue changes, 0 to 1, by the name of the fixture's control (`Intensity`, `Red`, `Gobo wheel`) |
+| `effects` | the [effects](#effects) the cue starts; optional |
+| `release` | the effects from earlier cues the cue stops: the channels, under what the effects drive (`intensity`, `color` or `position`); optional |
 | `osc` | OSC messages sent when the cue goes, separated by `;` |
 | `msc` | a MIDI Show Control command sent when the cue goes |
 
 A cue holds only what it changes; every other value carries on from the
 cues before it. A fixture with colors and no dimmer of its own also has an
 `Intensity`, which scales its colors.
+
+### Effects
+
+An effect is a waveform run on some fixtures' intensity, color or pan and
+tilt, around the values they have. A cue lists the ones it starts under
+`effects`:
+
+| Key | Meaning |
+|---|---|
+| `preset` | `pulse`, `wave`, `chase` or `flicker` (on intensity), `rainbow` (on color), `circle`, `pan_sweep` or `tilt_sweep` (on position) |
+| `rate` | cycles a second, 0 to 10; absent for 1 |
+| `size` | how far it swings either side of the fixture's own value, as a part of the parameter's range, 0 to 1 (for `rainbow`, how much of the color is the rainbow's); absent for 1 |
+| `spread` | how much of a cycle the fixtures are apart, from the first to the end of the list: 0 all together, 1 one wave across them, negative the other way, -16 to 16; absent for 0 |
+| `phase` | where in its cycle it starts, in cycles, 0 to 1; absent for 0 |
+| `channels` | the fixtures it runs across, in order: a fixture's place in the list is its place in the spread |
+| `only` | the channels of `channels` the cue starts it on, when not all of them; absent for all. The console writes it when a cue has to put back part of an effect, so those fixtures keep their places in the whole list |
+
+What an effect does at a moment follows from these, a fixture's place in
+`channels` and the time since the cue went, and nothing else. An effect
+tracks like a value: it runs on through later cues until one starts
+another effect driving the same thing on a fixture, or lists the fixture
+under `release`. Two effects with the same keys are the same effect: a cue
+that starts what is already running leaves it running, in step. A fixture
+that has not got what a preset drives is passed over.
+
+A rate, size, spread or phase outside its range, or not a number, is
+brought into range when the show is read, a channel listed twice is kept
+once, and an effect whose `only` names none of its `channels` is dropped;
+each is logged.
 
 ### `types`
 
