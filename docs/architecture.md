@@ -212,7 +212,16 @@ edit goes into the show through `edit_preset`, which runs `Custom::check`
 on the result, so what a drag makes is held to the same ranges as what a
 file says. A drag changes the show at every move (the output follows) and
 marks it changed once, when the button comes up. The rows are drawn from
-`custom::sample`, the function the engine plays from, in pieces. The
+`custom::sample`, the function the engine plays from: a level track as a
+stroked path in a `canvas` (a vertex every other device pixel, and one at
+each point and just before it, so steps are square), a color track as a
+strip a device pixel at a time. `Timeline::zoom` and `Timeline::scroll`
+say which part of the cycle is in view, and `Timeline::place` and
+`Timeline::time_at` are the one mapping between moments and pixels that
+drawing, pressing, dragging and the wheel all use; the names column is
+outside what they map, so it stays put. A color point's picker is the
+programmer's square and strip (`view::color_picker`) over the window, with
+the timeline's own drag. The
 preview is nothing new to the engine: `Desk::custom_effects` makes the
 effects the preset's button would, `Engine::start_effect` starts them by
 hand, and `Engine::end_effect` takes those off and nothing else. Holding

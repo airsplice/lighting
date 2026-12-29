@@ -105,6 +105,7 @@ impl Render for Console {
         // channels and the programmer, over playback: as wide as there is,
         // since its ruler is a whole cycle.
         let timeline = self.render_timeline(cx).filter(|_| self.view == View::Live && !self.desk.read(cx).show.patch.is_empty());
+        let picker = timeline.as_ref().and_then(|_| self.render_point_picker(window, cx));
         let settings = self.render_settings(window, cx);
         div()
             .id("root")
@@ -174,6 +175,7 @@ impl Render for Console {
             .children(timeline)
             .child(self.render_playback(cx))
             .child(self.render_status_bar(cx))
+            .children(picker)
             .children(settings)
     }
 }

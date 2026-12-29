@@ -223,8 +223,11 @@ rate, and each track is a row with its name at the left:
 |----|----|
 | Add a track, or take one off | Click its name under the rows; click the cross beside a row's name |
 | Add a point | Click on a row. It starts at the value the curve has there |
-| Move a point | Drag it sideways for its time and up or down for its value. It keeps to sixteenths of the cycle and steps of 0.05; hold Shift for small steps. It cannot pass the points either side of it |
+| Move a point | Drag it sideways for its time and up or down for its value. It keeps to the ruler's ticks (sixteenths of the cycle, finer when zoomed in) and steps of 0.05; hold Shift for small steps. It cannot pass the points either side of it |
 | Type a point's numbers | Click the point, then its At, Value (or Hex) and curve in the row over the ruler |
+| Pick a color point's color | Click the point, then its swatch in the row over the ruler (or double-click the point): a picker opens with a saturation and brightness square, a hue strip, the hex and swatches, among them the colors the preset already uses. The stage follows as you drag. Escape or a click outside closes it, and the color stays |
+| Zoom in on the cycle | The **+** and **-** buttons double and halve it, from 100% (the whole cycle) to 1600%, and **Fit** shows the whole cycle again. Control and the wheel (Command on macOS) zooms about the pointer. The ruler's ticks and seconds fill in as you go, and a dragged point keeps to the ticks you see |
+| Move along a zoomed cycle | Scroll sideways, or hold Shift and turn the wheel. The track names stay where they are. The view does not follow the playhead |
 | Remove a point | Click it and press Delete or Backspace, or click **Remove** |
 | Name it, and set what it starts with | Type its Name, Rate, Size and Spread over the ruler. They are what an effect running it starts with; a cue's effect keeps its own |
 | See it run | Select fixtures and click **Play**: it runs on them as an effect by hand, so the stage and the tiles show it, and the playhead keeps step with the first fixture. **Stop** takes off what Play started and leaves what the cues run |
@@ -432,8 +435,8 @@ The format is described in [docs/file-format.md](docs/file-format.md).
 - A custom preset is one cycle on tracks for intensity, color, pan and
   tilt: no other parameters, no cycles of different lengths in one preset,
   and colors blend in red, green and blue. Flicker and Rainbow cannot be
-  copied into one. The timeline has no zoom, and a color point's value is
-  typed, not picked.
+  copied into one. Zoomed in, the timeline does not follow the playhead
+  or scroll by itself when a point is dragged to its edge.
 - No undo. In the timeline, Revert puts a preset back as it was when it
   was opened.
 - MIDI Show Control out is macOS only for now. MIDI fixtures work on macOS,

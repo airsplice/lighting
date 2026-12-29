@@ -17,6 +17,8 @@ impl Console {
     pub(in crate::ui) fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
+        } else if self.timeline.picker {
+            self.timeline.picker = false;
         } else {
             self.desk.as_mut(cx).selected.clear();
         }

@@ -418,3 +418,154 @@ fn a_cue_that_starts_a_preset_the_show_does_not_have_does_nothing_and_says_so(cx
     cx.simulate_keystrokes("space");
     assert_eq!((fronts(&view, cx, 10.25), fronts(&view, cx, 10.75)), ([179, 179, 179], [179, 179, 179]));
 }
+
+/// The wheel turned at `at`, by `delta`, with `modifiers` held.
+fn wheel(cx: &mut VisualTestContext, at: Point<Pixels>, delta: gpui::ScrollDelta, modifiers: Modifiers) {
+    cx.simulate_mouse_move(at, None, modifiers);
+    cx.simulate_event(gpui::ScrollWheelEvent { position: at, delta, modifiers, touch_phase: gpui::TouchPhase::Moved });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_timeline_zooms_into_the_cycle_and_moves_along_it(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    breathe(&view, cx);
+    select_fronts(cx);
+    click(cx, "edit Breathe", Modifiers::none());
+    let view_of = |view: &gpui::Entity<Console>, cx: &mut VisualTestContext| view.read_with(cx, |c, _| (c.timeline.zoom, c.timeline.scroll));
+    let centre = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.run_until_parked();
+        f32::from(cx.debug_bounds(selector).unwrap().center().x)
+    };
+    let row = cx.debug_bounds("timeline-row-Intensity").unwrap();
+    let (left, wide) = (f32::from(row.origin.x), f32::from(row.size.width));
+    let names = cx.debug_bounds("timeline-name-Intensity").unwrap();
+    // The whole cycle fits: the points are a quarter and three quarters along.
+    assert_eq!(view_of(&view, cx), (1.0, 0.0));
+    assert!((centre(cx, "timeline-point-Intensity-0") - (left + wide * 0.25)).abs() < 1.0 && (centre(cx, "timeline-point-Intensity-1") - (left + wide * 0.75)).abs() < 1.0);
+    // The wheel with Control zooms about the pointer: the point under it stays put.
+    let first = spot(cx, "timeline-row-Intensity", 0.25, 1.0);
+    wheel(cx, first, gpui::ScrollDelta::Lines(gpui::point(0., 4.)), Modifiers::control());
+    let (zoom, scroll) = view_of(&view, cx);
+    assert!(zoom > 2.7 && zoom < 2.8 && scroll > 0.15, "{zoom} from {scroll}");
+    assert!((centre(cx, "timeline-point-Intensity-0") - f32::from(first.x)).abs() < 1.0);
+    assert_eq!(cx.debug_bounds("timeline-name-Intensity").unwrap(), names, "the names stay where they are");
+    // Fit: the whole cycle again. The buttons double and halve it about the middle.
+    click(cx, "timeline-fit", Modifiers::none());
+    assert_eq!(view_of(&view, cx), (1.0, 0.0));
+    click(cx, "timeline-zoom-in", Modifiers::none());
+    click(cx, "timeline-zoom-in", Modifiers::none());
+    assert_eq!(view_of(&view, cx), (4.0, 0.375));
+    // A sideways scroll moves along the cycle: the row's width is a quarter of it.
+    let middle = spot(cx, "timeline-row-Intensity", 0.5, 0.0);
+    wheel(cx, middle, gpui::ScrollDelta::Pixels(gpui::point(px(-wide), px(0.))), Modifiers::none());
+    assert_eq!(view_of(&view, cx), (4.0, 0.625));
+    // The second point, three quarters through, is drawn in the middle,
+    // and a press there takes hold of it and adds none.
+    assert!((centre(cx, "timeline-point-Intensity-1") - (left + wide * 0.5)).abs() < 1.0);
+    let second = spot(cx, "timeline-row-Intensity", 0.5, -1.0);
+    drag(cx, second, &[], Modifiers::none());
+    assert_eq!((view.read_with(cx, |c, _| c.timeline.selected), points(&view, cx, Track::Intensity).len()), (Some((Track::Intensity, 1)), 2));
+    // Dragged 13% of the row's width, it moves a quarter of that through
+    // the cycle, and keeps to the ruler's ticks, which are sixty-fourths now.
+    let to = spot(cx, "timeline-row-Intensity", 0.63, -1.0);
+    drag(cx, second, &[to], Modifiers::none());
+    assert_eq!(points(&view, cx, Track::Intensity)[1], (0.78125, -1.0, Curve::Smooth));
+    // A click on the row adds a point at the moment drawn there, and a
+    // press on the ruler holds the preview at the moment drawn there.
+    let here = spot(cx, "timeline-row-Intensity", 0.9, 0.0);
+    drag(cx, here, &[], Modifiers::none());
+    assert_eq!(points(&view, cx, Track::Intensity)[2].0, 0.84375);
+    cx.simulate_keystrokes("backspace");
+    let here = spot(cx, "timeline-ruler", 0.5, 0.0);
+    drag(cx, here, &[], Modifiers::none());
+    assert_eq!(view.read_with(cx, |c, _| c.timeline.clock), Clock::Held(0.75));
+    // Shift and the wheel moves along it too, and never past its ends.
+    wheel(cx, middle, gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(wide * 0.4))), Modifiers::shift());
+    let (_, scroll) = view_of(&view, cx);
+    assert!((scroll - 0.525).abs() < 0.001, "{scroll}");
+    wheel(cx, middle, gpui::ScrollDelta::Pixels(gpui::point(px(-wide * 9.0), px(0.))), Modifiers::none());
+    assert_eq!(view_of(&view, cx), (4.0, 0.75));
+    // As far in as it goes, and out again; the names have not moved.
+    for _ in 0..4 {
+        click(cx, "timeline-zoom-in", Modifiers::none());
+    }
+    assert_eq!(view_of(&view, cx).0, crate::ui::console::timeline::MAX_ZOOM);
+    assert_eq!(cx.debug_bounds("timeline-name-Intensity").unwrap(), names);
+    click(cx, "timeline-zoom-out", Modifiers::none());
+    assert_eq!(view_of(&view, cx).0, 8.0);
+    // Opened again, a preset fits.
+    click(cx, "timeline-close", Modifiers::none());
+    click(cx, "edit Breathe", Modifiers::none());
+    assert_eq!(view_of(&view, cx), (1.0, 0.0));
+}
+
+#[gpui::test]
+fn a_color_points_color_is_picked(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = console(cx, None);
+    with_demo(&view, cx);
+    // Wash 1 (red, green, blue and white from 121) at full, running a new
+    // preset with one color point: white, until it is given a color.
+    click(cx, "tile 11", Modifiers::none());
+    cx.simulate_keystrokes("f");
+    click(cx, "effect new", Modifiers::none());
+    click(cx, "timeline-add-Color", Modifiers::none());
+    let here = spot(cx, "timeline-row-Color", 0.5, 0.0);
+    drag(cx, here, &[], Modifiers::none());
+    click(cx, "effect Preset", Modifiers::none());
+    let wash = |view: &gpui::Entity<Console>, cx: &mut VisualTestContext| {
+        at(view, cx, 1.0);
+        [121, 122, 123].map(|address| dmx(view, cx, address))
+    };
+    let color = |view: &gpui::Entity<Console>, cx: &mut VisualTestContext| view.read_with(cx, |c, cx| color::to_hex(c.timeline_point(cx).unwrap().2.value.parts()));
+    let edits = |view: &gpui::Entity<Console>, cx: &mut VisualTestContext| view.read_with(cx, |c, _| c.doc.edits);
+    assert_eq!((wash(&view, cx), color(&view, cx)), ([255, 255, 255], "#FFFFFF".to_string()));
+    // Its swatch opens the picker.
+    click(cx, "point-swatch", Modifiers::none());
+    assert!(view.read_with(cx, |c, _| c.timeline.picker) && cx.debug_bounds("picker-square").is_some());
+    // The hue strip: a third along is green, and dragged on to two thirds,
+    // blue. The stage follows, and the drag is one change to the show.
+    let strip = cx.debug_bounds("picker-hue").unwrap();
+    let along = |b: gpui::Bounds<Pixels>, x: f32, y: f32| gpui::point(b.origin.x + b.size.width * x, b.origin.y + b.size.height * y);
+    let before = edits(&view, cx);
+    cx.simulate_mouse_move(along(strip, 1.0 / 3.0, 0.5), None, Modifiers::none());
+    cx.simulate_mouse_down(along(strip, 1.0 / 3.0, 0.5), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!((wash(&view, cx), edits(&view, cx)), ([0, 255, 0], before), "on stage at once, and not yet a change to keep");
+    cx.simulate_mouse_move(along(strip, 0.5, 0.5), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_move(along(strip, 2.0 / 3.0, 0.5), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(along(strip, 2.0 / 3.0, 0.5), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!((wash(&view, cx), color(&view, cx), edits(&view, cx)), ([0, 0, 255], "#0000FF".to_string(), before + 1));
+    // The square: half the saturation, at full brightness.
+    let square = cx.debug_bounds("picker-square").unwrap();
+    drag(cx, along(square, 0.9, 0.6), &[along(square, 0.5, 0.0)], Modifiers::none());
+    assert_eq!((color(&view, cx), edits(&view, cx)), ("#8080FF".to_string(), before + 2));
+    let now = wash(&view, cx);
+    assert!((127..=128).contains(&now[0]) && now[2] == 255, "{now:?}");
+    // To black and back: the hue it had is kept.
+    drag(cx, along(square, 0.5, 0.0), &[along(square, 0.5, 1.0)], Modifiers::none());
+    assert_eq!((color(&view, cx), view.read_with(cx, |c, cx| c.picker_hsv(cx).map(|hsv| hsv[0].round()))), ("#000000".to_string(), Some(240.0)));
+    // A typed hex moves the picker to it, and stays in step with it.
+    click(cx, "field-PointColor", Modifiers::none());
+    cx.simulate_keystrokes("0 0 f f 0 0 enter");
+    assert_eq!(view.read_with(cx, |c, cx| c.picker_hsv(cx)), Some([120.0, 1.0, 1.0]));
+    assert_eq!((wash(&view, cx), view.read_with(cx, |c, cx| c.field_text(Field::PointColor, cx))), ([0, 255, 0], "#00FF00".to_string()));
+    // A swatch sets it.
+    click(cx, "picker swatch Amber", Modifiers::none());
+    assert_eq!((color(&view, cx), wash(&view, cx)), ("#FF8000".to_string(), [255, 128, 0]));
+    assert!(cx.debug_bounds("picker swatch White").is_some());
+    // Escape closes it, and so does a press outside it: the color stays,
+    // and neither is taken for anything else.
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |c, cx| !c.timeline.picker && c.desk.read(cx).selected.contains(&11)));
+    click(cx, "point-swatch", Modifiers::none());
+    assert!(view.read_with(cx, |c, _| c.timeline.picker));
+    click(cx, "tile 1", Modifiers::none());
+    assert!(view.read_with(cx, |c, cx| !c.timeline.picker && c.desk.read(cx).selected.iter().copied().collect::<Vec<_>>() == [11]));
+    assert_eq!(color(&view, cx), "#FF8000");
+    // Revert still puts the preset back as it was when it was opened.
+    click(cx, "timeline-revert", Modifiers::none());
+    assert!(view.read_with(cx, |c, cx| c.timeline_preset(cx).unwrap().tracks.is_empty()));
+}
