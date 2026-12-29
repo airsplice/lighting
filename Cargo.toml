@@ -24,17 +24,17 @@ if-addrs = "0.15.0"
 # Sends sACN multicast out of the interface the show names.
 socket2 = "0.6"
 # Art-Net and sACN packets (airsplice-common).
-airsplice-dmx = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-dmx = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
 # Shows are saved in .airsplice files, the documents Airsplice tools share,
 # under a `lighting` section.
-airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
 # The palette, icons and small components the apps share, and the allocator
 # setting.
-airsplice-ui = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-airsplice-memory = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-ui = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
+airsplice-memory = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
 # Fixture types (DMX, OSC, MIDI and Hue modes), the Open Fixture Library and
 # GDTF import.
-airsplice-fixture = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-fixture = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
 serde_norway = "0.9.42"
 # HTTPS to Philips Hue bridges, with the TLS library GPUI already brings.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -42,8 +42,8 @@ ring = "0.17"
 # OSC and MIDI Show Control written, and Lighting's own OSC remote read
 # (airsplice-remote); MIDI out through CoreMIDI, the ALSA sequencer and
 # WinMM (airsplice-midi).
-airsplice-remote = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-airsplice-midi = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-remote = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
+airsplice-midi = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
 
 # USB DMX interfaces through termios.
 [target.'cfg(unix)'.dependencies]
@@ -80,6 +80,6 @@ lto = "thin"
 # vendor/gpui/PATCHED.md there), with the blade-graphics it needs. xattr
 # (via GPUI) no longer builds on Linux with current libc; this is the
 # patched copy from the same place.
-gpui = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-blade-graphics = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-xattr = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+gpui = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
+blade-graphics = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
+xattr = { git = "https://github.com/airsplice/common", tag = "v0.3.3" }
